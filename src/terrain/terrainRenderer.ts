@@ -36,9 +36,11 @@ const mod = (a: number, m: number) => a - Math.floor(a / m) * m;
 
 export class TerrainRenderer {
   readonly group = new THREE.Group();
+  /** Grows whenever a tile comes or goes. */
+  changes = 0;
   readonly stats: TerrainStats = { drawn: 0, resident: 0, slots: 0, pending: 0, generated: 0, meanTileMs: 0 };
   readonly material: ReturnType<typeof createTerrainMaterial>;
-  private readonly roots: TileNode[];
+  readonly roots: TileNode[];
   private readonly shared: SharedTileGeometry;
   private readonly cache: TileCache;
   private readonly free: TileSlot[] = [];
@@ -137,6 +139,7 @@ export class TerrainRenderer {
       const slot = this.free.pop() ?? this.createSlot();
       slot.fill(tile);
       node.accept(tile);
+      this.changes++;
       node.slot = slot;
       node.lastUsed = this.frame;
       this.cache.tiles.add(node);
@@ -195,6 +198,7 @@ export class TerrainRenderer {
 
   /** Empties a tile. Its slot is kept for the next one to arrive. */
   private release(n: TileNode): void {
+    this.changes++;
     n.slot!.mesh.visible = false;
     this.free.push(n.slot!);
     n.slot = null;

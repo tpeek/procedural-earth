@@ -7,6 +7,7 @@ import { Navigator } from '../nav/navigator';
 import { AtmosphereTables } from '../render/atmosphere';
 import { bakeCloudMap, CloudLayers, type ViewUniforms } from '../render/clouds';
 import type { Globals } from '../render/globals';
+import { GroundShadows } from '../render/shadows';
 import { Sky } from '../render/sky';
 import { Forest, type TreeArt } from '../render/trees/forest';
 import { TerrainRenderer } from '../terrain/terrainRenderer';
@@ -19,6 +20,7 @@ export class World {
   readonly pool: TileWorkerPool;
   readonly terrain: TerrainRenderer;
   readonly forest: Forest;
+  readonly shadows: GroundShadows;
   readonly clouds: CloudLayers;
   readonly sky: Sky;
   readonly nav: Navigator;
@@ -42,6 +44,7 @@ export class World {
       cacheSize: quality.cacheSize, anisotropy: quality.anisotropy, uploadsPerFrame: 8,
     });
     this.terrain.material.tile.uAirSteps.value = quality.airSteps;
+    this.shadows = new GroundShadows(renderer, globals, quality.shadows, this.radius, quality.quads);
     this.forest = new Forest(trees, globals, view.uLogFC, quality.trees, quality.msaa > 0);
     this.terrain.treeReach = (node, splitFactor) => this.forest.reach(node, splitFactor);
     this.clouds = new CloudLayers(globals, view);
@@ -56,6 +59,7 @@ export class World {
     this.pool.dispose();
     this.terrain.dispose();
     this.forest.dispose();
+    this.shadows.dispose();
     this.clouds.dispose();
     this.sky.dispose();
     this.cloudMap.dispose();

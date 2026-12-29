@@ -27,6 +27,20 @@ for (const [name, lat, lon, range, tilt] of [['orbit', 0, 85, 1.75e7, 0], ['regi
       return +all[Math.floor(n / 2)].toFixed(1);
     };
     const out: Record<string, number> = { whole: time() };
+    // One map drawn anew in every frame, about as often as with the clock at its usual speed.
+    const shadows = w.shadows as unknown as { enabled: boolean; power: number; maps: ({ frame: { power: number; sun: number[] } } | null)[] };
+    const update0 = w.shadows.update.bind(w.shadows);
+    let turn = 0;
+    w.shadows.update = (...a) => {
+      const m = shadows.maps[turn++ % shadows.maps.length];
+      if (m) m.frame.sun = [0, 0, 0];
+      update0(...a);
+    };
+    out['drawing a shadow map each time'] = time();
+    w.shadows.update = update0;
+    shadows.enabled = false;
+    out['without shadows'] = time();
+    shadows.enabled = true;
     // Layers are re-hidden every frame because the engine sets their visibility itself.
     const clouds = w.clouds;
     const update = clouds.update.bind(clouds);

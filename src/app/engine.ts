@@ -22,6 +22,8 @@ const FAR = 2.5e8;
 
 /** Mean scene luminance that needs no correction: temperate land in mid-morning. */
 const KEY_LIGHT = 0.3;
+/** Scene light below which most of the view must lie in the shade: even the open sea has more. */
+const SHADE_LIGHT = 0.1;
 
 export class Engine {
   readonly renderer: THREE.WebGLRenderer;
@@ -227,6 +229,7 @@ export class Engine {
     const view = this.viewPoint(eye, look, up, right, nav.lens.tanHalfFov, aspect);
     world.terrain.update(view, look, dt, this.prefetchView(nav, aspect));
     world.forest.update(world.terrain.wooded, eye, view.splitFactor, dt);
+    world.shadows.update(eye, world.terrain.heightAt(upDir), sun, world.terrain.roots, world.terrain.changes, dt);
 
     this.renderer.setRenderTarget(this.post.target);
     this.renderer.render(world.scene, cam);
@@ -234,12 +237,14 @@ export class Engine {
     clearRetired(this.renderer.getContext() as WebGL2RenderingContext, performance.now());
   }
 
-  /** Holds back exposure over snow, sand and glint, and opens up a little under dark
-   *  forest. Partial by design: snow should still look brighter than woodland. */
+  /** Holds back exposure over snow, sand and glint, and opens up a little under dark forest and
+   *  more in the shade of mountains. Partial by design: snow should still look brighter than
+   *  woodland, and shade darker than sunlight. */
   private autoExposure(dt: number, sunHeight: number, altitude: number): number {
     const light = this.post.sceneLight;
     const weight = smoothstep(3e6, 2e5, altitude) * smoothstep(0.02, 0.2, sunHeight);
-    const wanted = light === null ? 1 : Math.min(1.25, Math.max(0.5, Math.pow(KEY_LIGHT / light, 0.6)));
+    const open = (key: number) => Math.pow(key / light!, 0.6);
+    const wanted = light === null ? 1 : light < SHADE_LIGHT ? Math.min(2.3, 1.25 * open(SHADE_LIGHT)) : Math.min(1.25, Math.max(0.5, open(KEY_LIGHT)));
     this.meterGain += (1 + (wanted - 1) * weight - this.meterGain) * Math.min(1, dt * 1.6);
     return this.meterGain;
   }

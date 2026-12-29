@@ -1,5 +1,5 @@
 /** Browser checks against a running dev or preview server.
- *  tsx scripts/check.ts frames | zoom | ui | touch | soak   (each takes about a minute)
+ *  tsx scripts/check.ts frames | zoom | ui | shadows | touch | soak   (each takes about a minute)
  *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
  *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
@@ -301,6 +301,75 @@ if (mode === 'ui') {
   })()`);
   await page.waitForTimeout(500);
   check('a new world on a busy graphics chip logs nothing', !trouble && errors.length === logged, errors[logged]?.slice(0, 120) ?? String(trouble));
+}
+
+if (mode === 'shadows') {
+  // Compares the maps with rays followed to the sun through the terrain itself, step by step.
+  for (const [name, lat, lon, range, local] of [
+    ['a ridge in the morning', -24.138, 30.31, 9000, 7.2], ['a canyon in the evening', -37.887, -98.325, 2600, 16.6],
+    ['a mountain range from high up', -24.138, 30.31, 250_000, 7.2], ['a canyon at noon', -37.887, -98.325, 2600, 12],
+  ] as const) {
+    await goTo(page, { seed: 'meridian', lat, lon, range, tilt: 45, heading: 20, local }, 60_000);
+    const r = await page.evaluate(() => {
+      const e = window.__earth!.engine;
+      const w = e.world!;
+      const gl = e.renderer.getContext() as WebGL2RenderingContext;
+      const s = w.shadows as unknown as {
+        maps: ({ frame: { power: number; half: number; origin: number[]; x: number[]; y: number[]; up: number[]; sun: number[]; middle: number[] } } | null)[];
+        target: Parameters<typeof e.renderer.setRenderTarget>[0]; settings: { texels: number }; power: number;
+      };
+      const n = s.settings.texels;
+      const out = { dark: 0, lit: 0, wrong: 0, soft: 0, worst: '' };
+      let seed = 1;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      s.maps.forEach((m, layer) => {
+        if (!m || m.frame.power > s.power + 4) return;
+        const f = m.frame;
+        const px = new Float32Array(n * n * 4);
+        e.renderer.setRenderTarget(s.target, layer);
+        gl.readPixels(0, 0, n, n, gl.RGBA, gl.FLOAT, px);
+        e.renderer.setRenderTarget(null);
+        const texel = (2 * f.half) / n;
+        const at = (p: number[]) => w.terrain.heightAt(p as [number, number, number]);
+        for (let k = 0; k < 400; k++) {
+          const i = Math.floor((0.05 + 0.9 * random()) * n);
+          const j = Math.floor((0.05 + 0.9 * random()) * n);
+          const u = f.middle[0] + ((i + 0.5) / n * 2 - 1) * f.half;
+          const v = f.middle[1] + ((j + 0.5) / n * 2 - 1) * f.half;
+          // The spot on the ground below this texel.
+          let z = 0;
+          let p = [0, 0, 0];
+          for (let q = 0; q < 12; q++) {
+            p = f.origin.map((o, c) => o + f.x[c] * u + f.y[c] * v + f.up[c] * z);
+            z += w.radius + at(p) - Math.hypot(p[0], p[1], p[2]);
+          }
+          // By how many metres, and by what angle, the ground rises over the ray at most.
+          let over = -Infinity;
+          for (let t = 1.5 * texel; t < 700_000; t += Math.max(0.5 * texel, t * 0.004)) {
+            const q = p.map((c, a) => c + f.sun[a] * t);
+            const r = Math.hypot(q[0], q[1], q[2]) - w.radius;
+            if (r > 9500) break;
+            over = Math.max(over, (at(q) - r) / t);
+          }
+          const o = (j * n + i) * 4;
+          const share = px[o + 1] > 0 ? 0 : px[o] < 0 ? 1 : 0.5;
+          // Near the outline of the sun either answer is right.
+          if (Math.abs(over) < 0.02) out.soft++;
+          else {
+            if (over > 0) out.dark++;
+            else out.lit++;
+            if (over > 0 ? share === 1 : share === 0) {
+              out.wrong++;
+              out.worst += ` ${f.power}:${i},${j}:${over.toFixed(3)}/${px[o].toFixed(0)},${px[o + 1].toFixed(0)}`;
+            }
+          }
+        }
+      });
+      return out;
+    });
+    check(`the shadows of ${name} are where the ground hides the sun`, r.wrong < 0.02 * (r.dark + r.lit) && r.dark + r.lit > 1000, `${r.dark} spots in shadow, ${r.lit} in sunlight, ${r.wrong} wrong`);
+    if (process.env.EARTH_DETAIL) console.log(r.worst.slice(0, 1500));
+  }
 }
 
 if (mode === 'touch') {

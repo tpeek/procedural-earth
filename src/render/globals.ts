@@ -1,5 +1,6 @@
 /** Uniforms shared by reference across every material. Update once per frame. */
 import * as THREE from 'three';
+import { MAX_SHADOW_MAPS } from '../terrain/shadowFrames';
 
 export interface Globals {
   [key: string]: THREE.IUniform;
@@ -27,10 +28,19 @@ export interface Globals {
   uIrradiance: THREE.IUniform<THREE.Texture | null>;
   uCloudMap: THREE.IUniform<THREE.Texture | null>;
   uNoise: THREE.IUniform<THREE.Texture | null>;
+  /** Shadows of mountains; see `shadows.ts`. */
+  uShade: THREE.IUniform<THREE.Texture | null>;
+  uShadeMaps: THREE.IUniform<number>;
+  uShadeStrength: THREE.IUniform<number>;
+  uShadeFinest: THREE.IUniform<number>;
+  uShadeX: THREE.IUniform<THREE.Vector4[]>;
+  uShadeY: THREE.IUniform<THREE.Vector4[]>;
+  uShadeInfo: THREE.IUniform<THREE.Vector4[]>;
 }
 
 export function createGlobals(radius: number): Globals {
   const rg = radius / 1000;
+  const perMap = () => ({ value: Array.from({ length: MAX_SHADOW_MAPS }, () => new THREE.Vector4()) });
   return {
     uRg: { value: rg },
     uRt: { value: rg + 100 },
@@ -49,5 +59,12 @@ export function createGlobals(radius: number): Globals {
     uIrradiance: { value: null },
     uCloudMap: { value: null },
     uNoise: { value: null },
+    uShade: { value: null },
+    uShadeMaps: { value: 0 },
+    uShadeStrength: { value: 1 },
+    uShadeFinest: { value: 1 },
+    uShadeX: perMap(),
+    uShadeY: perMap(),
+    uShadeInfo: perMap(),
   };
 }

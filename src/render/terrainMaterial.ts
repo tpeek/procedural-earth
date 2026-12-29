@@ -6,6 +6,7 @@ import { CLOUD_GLSL } from './clouds';
 import type { Globals } from './globals';
 import { DAYLIGHT_GLSL } from './light';
 import { NOISE_CELLS, NOISE_SIZE } from './noiseTexture';
+import { SHADOW_GLSL } from './shadows';
 
 const VERTEX = ATMOSPHERE_GLSL + /* glsl */ `
 uniform int uAirSteps;
@@ -47,7 +48,7 @@ precision highp sampler3D;
 uniform sampler3D uNoise;
 uniform float uPixelAngle;
 uniform float uTime;
-${CLOUD_GLSL}${DAYLIGHT_GLSL}
+${CLOUD_GLSL}${DAYLIGHT_GLSL}${SHADOW_GLSL}
 uniform sampler2D uColor, uData, uColorP, uDataP;
 uniform vec2 uQuadrant;
 uniform vec2 uTexMap;
@@ -163,6 +164,7 @@ void main() {
 
   vec3 sun, sky;
   daylight(up, altKm, muS, px, sun, sky);
+  sun *= sunShare(vRel, 0.0, px);
   vec3 moon = moonlight();
 
   vec3 color = vec3(0.0);

@@ -6,6 +6,7 @@ import { ATMOSPHERE_GLSL } from '../atmosphere';
 import { CLOUD_GLSL } from '../clouds';
 import type { Globals } from '../globals';
 import { DAYLIGHT_GLSL } from '../light';
+import { SHADOW_GLSL } from '../shadows';
 import { PITCH, SIDES, TIERS } from './portraits';
 import { REACH } from './treeModels';
 
@@ -28,7 +29,7 @@ uniform vec2 uNear;
 #endif
 `;
 
-const VERTEX_SHARED = ATMOSPHERE_GLSL + SHARED + /* glsl */ `
+const VERTEX_SHARED = ATMOSPHERE_GLSL + SHARED + SHADOW_GLSL + /* glsl */ `
 /** Foot of the tree and its height; tint, then kind and turn. */
 in vec4 aPlace;
 in vec4 aLook;
@@ -50,6 +51,7 @@ void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
   vUp = up;
   daylight(up, altKm, dot(up, uSunDir), 60.0, vSun, vSky);
   float dist = length(rel);
+  vSun *= sunShare(rel, 0.6 * aPlace.w, dist * 0.001);
   vec3 v = rel / dist;
   marchAir(uCamH, dot(uCamUp, v), dot(uCamUp, uSunDir), dot(v, uSunDir), dist * 0.001, 3, vAir.rgb, vClear);
   vAir.a = portrait;

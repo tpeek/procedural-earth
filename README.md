@@ -164,6 +164,15 @@ Some decisions worth knowing before changing things:
   that, each is a picture from the nearest of 32 sides, taken of the models at start-up. With distance
   fewer are drawn, and the last ones take on the colour of the ground, which hides the edge of the
   woods at 3 to 4 km. No image or model is downloaded: leaves are drawn by `twigTexture.ts`.
+- **Mountains throw shadows through nested maps.** `shadows.ts` keeps up to nine square maps around
+  the camera, each twice as wide as the one before, the largest 2,100 km to each side. For every
+  spot they hold how high the shadow reaches above the ground there, once for the lower and once
+  for the upper edge of the sun. That gives the half-shadow, wider the further its cause is away,
+  and tells trees apart whose foot is in the shade but not their crown. The heights come from the
+  tiles that are already loaded, so workers and tile data know nothing of shadows. A map is drawn
+  anew when the sun or the camera has moved or better tiles have come, one per frame at most;
+  in between, the shader moves the shadows on with the sun. `shadowFrames.ts` decides where maps
+  lie and which tiles go into them. It has no graphics in it and is tested on its own.
 - **Rivers and destinations live in warped space.** Atlas positions are not ground positions;
   use `Terrain.unwarp()` to convert.
 - **Changing generation changes every world.** Bump `GENERATOR_VERSION` in
@@ -182,6 +191,7 @@ npm test                       # generation, exact functions, WebAssembly agains
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
+npm run check -- shadows       # shadow maps against rays followed to the sun through the terrain
 npm run check -- soak          # accelerated discovery; watches memory and clearance
 npm run check -- touch         # real multi-touch events on a phone-sized page (Chrome only)
 npm run same-world             # is it the same planet in three browsers, in WebAssembly and in TypeScript?
@@ -297,12 +307,18 @@ Trees cost little, because they hide ground that is dearer to draw. One frame in
 
 At twice the density no view was more than 1 ms slower with trees.
 
+Shadows of mountains cost 1.2 to 1.5 ms of a frame near the ground, 0.6 ms from 600 km up and
+nothing from orbit (Chrome, High, 1280 × 800, on battery in Low Power Mode, switched on and off in
+turns within one page). Drawing one map takes about 1 ms. With the clock at its usual speed that
+happens up to 30 times a second, and the frame rate was the same with and without.
+
 ## Current limitations
 
 - **Trees are the only plants.** No shrubs, grass or rocks as objects, so open ground is still flat
   at eye level. Every tree of a kind has the same shape, turned and scaled. They do not move in wind.
-- **Mountains and trees cast no shadows** on the ground; slopes are only shaded by their angle, and
-  the floor of a forest is darkened with a pattern.
+- **Trees cast no shadows** on the ground, so lone ones seem to float a little. The floor of a
+  forest is darkened with a pattern. Mountains do cast shadows, on land, water and trees, but not
+  on clouds or haze.
 - **Clouds are two thin decks**, convincing from above and plain from below. Passing through
   one is a fade, not a volume. There is no rain or ground fog.
 - **Rivers** run in real valleys, but long reaches are straight and equally wide. No waterfalls or

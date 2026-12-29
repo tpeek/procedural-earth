@@ -107,5 +107,7 @@ export async function goTo(page: Page, v: View, timeout = 15_000): Promise<numbe
   // Two frames let the new view register its needs before asking whether it is settled.
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
   await page.waitForFunction(() => window.__earth!.engine.world!.terrain.settled, null, { timeout });
+  // Versions before December 2026 have no shadows to wait for.
+  await page.waitForFunction(() => window.__earth!.engine.world!.shadows?.settled ?? true, null, { timeout });
   return Date.now() - t0;
 }

@@ -1,7 +1,7 @@
 # Backlog
 
 Ordered by value for effort within each priority. Each item says where to start and what
-"done" means. Before starting, run `npm test`; after finishing, also run the five
+"done" means. Before starting, run `npm test`; after finishing, also run the six
 `npm run check` modes and look at screenshots from orbit, 2,500 km, 40 km, 3 km and 30 m.
 A feature that renders is not finished until it looks right at all of them.
 
@@ -62,11 +62,17 @@ sits in the background. The pictures of the trees would have to be taken again.
 Small: a dotted dark line runs along diagonal river banks from close by, where texels of river bed
 and sand alternate; and rivers under polar ice show as a dark green stripe (−81.67, −149.48).
 
+Small: where a river bends, a dead straight cut can run across the side of its valley, for example
+1.5 km north-east of −37.887, −98.325. It is in the ground itself, and shadows make it easier to see.
+*Start:* `land()` in `ground.ts`, where one stretch of river takes over from the next.
+
 ## P1: Phase 3 and 4, realism near the ground
 
-4. **Terrain shadows.** Horizon angles per tile or cascaded shadow maps; low sun should throw
-   long shadows across valleys. Lone trees need them too: without one they seem to float.
-   *Start:* `daylight()` in `src/render/light.ts`, which ground and trees share.
+4. **Shadows of trees.** Mountains cast shadows (December 2026), trees do not, so lone ones seem to
+   float. The maps in `src/render/shadows.ts` are too coarse for trees: their finest texel is 2 m.
+   Probably one more map for the nearest few hundred metres, drawn from the sun's side with the
+   portraits of the trees. *Done when* a lone tree stands firmly at any time of day, and it costs
+   less than 1.5 ms.
 5. **Shrubs, grass and rocks.** Trees are done (December 2026). Undergrowth and boulders could
    follow the same way: placed by `trees.ts`, on finer tiles. Also two or three shapes per kind of
    tree, and wind. *Done when* open ground looks right from 2 m up at 60 fps.
