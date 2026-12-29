@@ -1,0 +1,279 @@
+/** Shaders for trees: models close by, portraits beyond. Both are lit by the same function and
+ *  hand over to each other pixel by pixel, so the change is hard to see. */
+import * as THREE from 'three';
+import { KINDS, TURNS } from '../../world/trees';
+import { ATMOSPHERE_GLSL } from '../atmosphere';
+import { CLOUD_GLSL } from '../clouds';
+import type { Globals } from '../globals';
+import { DAYLIGHT_GLSL } from '../light';
+import { PITCH, SIDES, TIERS } from './portraits';
+import { REACH } from './treeModels';
+
+/** Share of a grove's trees shown at a distance, for trees that end at `far`. */
+export function share(distance: number, far: number): number {
+  const t = (a: number, b: number) => {
+    const x = Math.min(1, Math.max(0, (distance / far - a) / (b - a)));
+    return x * x * (3 - 2 * x);
+  };
+  return (1 - 0.7 * t(0.08, 0.55)) * (1 - t(0.6, 1));
+}
+
+const SHARED = /* glsl */ `
+precision highp sampler3D;
+uniform sampler3D uNoise;
+${CLOUD_GLSL}${DAYLIGHT_GLSL}
+uniform vec2 uNear;
+#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+#define DEEP
+#endif
+`;
+
+const VERTEX_SHARED = ATMOSPHERE_GLSL + SHARED + /* glsl */ `
+/** Foot of the tree and its height; tint, then kind and turn. */
+in vec4 aPlace;
+in vec4 aLook;
+flat out vec3 vTint;
+flat out vec3 vSun;
+flat out vec3 vSky;
+flat out vec3 vUp;
+flat out vec4 vAir;
+flat out vec3 vClear;
+/** How far the tree has turned into plain ground, 0..1. */
+flat out float vPlain;
+out vec3 vRel;
+#ifdef DEEP
+out float vFragDepth;
+#endif
+/** Light and haze change little across a tree, so its corners share them. */
+void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
+  vTint = pow(aLook.rgb, vec3(2.2));
+  vUp = up;
+  daylight(up, altKm, dot(up, uSunDir), 60.0, vSun, vSky);
+  float dist = length(rel);
+  vec3 v = rel / dist;
+  marchAir(uCamH, dot(uCamUp, v), dot(uCamUp, uSunDir), dot(v, uSunDir), dist * 0.001, 3, vAir.rgb, vClear);
+  vAir.a = portrait;
+  vPlain = 0.0;
+}
+/** The tree's own axes: east, turned. */
+void axes(vec3 up, float turn, out vec3 X, out vec3 Z) {
+  vec3 east = normalize(cross(vec3(0.0, 1.0, 0.0), up));
+  vec3 north = cross(up, east);
+  X = east * cos(turn) + north * sin(turn);
+  Z = cross(X, up);
+}
+void project(vec3 rel) {
+  vRel = rel;
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.0);
+#ifdef DEEP
+  vFragDepth = 1.0 + gl_Position.w;
+#endif
+}
+/** 0 where the tree is a model, 1 where it is a portrait. Each changes at a distance of its own,
+ *  so that few are in between at any time. The portrait appears before the model goes, or the
+ *  background would show through both. */
+float handover(float dist) {
+  float at = mix(uNear.x, uNear.y - 3.0, fract(aPlace.w * 7.31));
+  return smoothstep(at, at + 3.0, dist);
+}
+float kindOf() { return floor(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001); }
+float turnOf() { return fract(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001) * 6.2831853; }
+`;
+
+const FRAGMENT_SHARED = ATMOSPHERE_GLSL + SHARED + /* glsl */ `
+#ifdef DEEP
+uniform float uLogFC;
+in float vFragDepth;
+#endif
+flat in vec3 vTint;
+flat in vec3 vSun;
+flat in vec3 vSky;
+flat in vec3 vUp;
+flat in vec4 vAir;
+flat in vec3 vClear;
+flat in float vPlain;
+in vec3 vRel;
+out vec4 outColor;
+float dither() { return fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); }
+/** Sharp outlines at any size: coverage where the picture is antialiased, a cut elsewhere. */
+void cut(float a) {
+#ifdef COVERAGE
+  a = (a - 0.45) / max(fwidth(a), 1e-3) + 0.5;
+  if (a <= 0.02) discard;
+  outColor.a = min(a, 1.0);
+#else
+  if (a < 0.45) discard;
+  outColor.a = 1.0;
+#endif
+}
+/** look: brightness of the leaf, its yellowness up to a half or 1 for bark, and openness. */
+void shade(vec3 look, vec3 n) {
+  float bark = smoothstep(0.55, 0.9, look.g);
+  float yellow = min(look.g, 0.5) * 2.0;
+  vec3 leaf = vTint * (0.5 + 1.5 * look.r) * mix(vec3(0.88, 1.0, 1.02), vec3(1.2, 1.05, 0.82), yellow);
+  leaf = mix(leaf, vec3(dot(leaf, vec3(0.3, 0.6, 0.1))), 0.14);
+  vec3 albedo = mix(leaf, vec3(0.17, 0.135, 0.105) * (0.25 + 1.25 * look.r), bark);
+  float muS = dot(vUp, uSunDir);
+  float nl = dot(n, uSunDir);
+  float open = look.b;
+  // The crown shades itself; leaves let some light through, most of all against the sun.
+  float direct = max(0.0, (nl + 0.22) / 1.22) * mix(0.12, 1.0, open * open);
+  float against = pow(max(0.0, dot(normalize(vRel), uSunDir)), 4.0);
+  float through = (1.0 - bark) * open * (0.1 * max(0.0, -nl) + 0.4 * against);
+  vec3 sky = (vSky * 1.4 + moonlight()) * (0.4 + 0.6 * (0.5 + 0.5 * dot(n, vUp))) * mix(0.3, 1.0, open);
+  vec3 color = albedo / PI * (vSun * (direct + through) * smoothstep(-0.02, 0.05, muS + 0.03) + sky);
+  // The last trees take on the look of the ground's own forest, so that the wood has no edge.
+  vec3 plain = vTint * (0.8 + 0.3 * look.r) / PI * (vSun * max(0.0, muS) + vSky * 1.4 + moonlight());
+  color = mix(color, plain, vPlain);
+  outColor.rgb = color * clamp(vClear, 0.0, 1.0) + max(vAir.rgb, 0.0) * uSunE;
+#ifdef DEEP
+  gl_FragDepth = log2(vFragDepth) * uLogFC * 0.5;
+#endif
+}
+`;
+
+const MODEL_VERTEX = VERTEX_SHARED + /* glsl */ `
+in float aOpen;
+in vec3 aInward;
+out vec2 vTwig;
+out vec3 vNormal;
+out float vOpen;
+out vec3 vBark;
+void main() {
+  vBark = position * aPlace.w;
+  vec3 X, Z;
+  axes(uCamUp, turnOf(), X, Z);
+  vec3 foot = aPlace.xyz;
+  vTwig = uv;
+  vNormal = X * normal.x + uCamUp * normal.y + Z * normal.z;
+  vOpen = aOpen;
+  lightTree(foot, uCamUp, uCamH, handover(length(foot)));
+  // Leaves right in front of the lens would only be in the way: they draw in.
+  vec3 at = position + aInward;
+  at = foot + (X * at.x + uCamUp * at.y + Z * at.z) * aPlace.w;
+  vec3 reach = -(X * aInward.x + uCamUp * aInward.y + Z * aInward.z) * aPlace.w;
+  project(at + reach * smoothstep(1.2, 5.0, length(at)));
+}`;
+
+const MODEL_FRAGMENT = FRAGMENT_SHARED + /* glsl */ `
+uniform sampler2D uTwigs;
+in vec2 vTwig;
+in vec3 vNormal;
+in float vOpen;
+in vec3 vBark;
+void main() {
+  if (dither() < vAir.a * 2.0 - 1.0) discard;
+  vec4 t = texture(uTwigs, vTwig);
+  vec3 n = normalize(vNormal);
+  if (vTwig.x < 0.0) {
+    // Furrows run along the trunk; moss and damp stain it in patches.
+    vec4 furrow = texture(uNoise, vBark * vec3(1.0, 0.16, 1.0) * 0.55) * 2.0 - 1.0;
+    float stain = texture(uNoise, vBark * 0.06).r;
+    outColor.a = 1.0;
+    t = vec4(clamp(0.55 + 0.9 * furrow.x + 0.5 * (stain - 0.5), 0.1, 1.0), 2.0, 0.0, 1.0);
+    n = normalize(n - 0.5 * (furrow.yzw - n * dot(furrow.yzw, n)));
+  } else {
+    // Smaller pictures of a twig cover less than the twig does.
+    vec2 px = vTwig * vec2(textureSize(uTwigs, 0));
+    cut(t.a * (1.0 + 0.25 * max(0.0, 0.5 * log2(max(dot(dFdx(px), dFdx(px)), dot(dFdy(px), dFdy(px)))))));
+  }
+  shade(vec3(t.r, t.g * 0.5, vOpen), n);
+}`;
+
+const PORTRAIT_VERTEX = VERTEX_SHARED + /* glsl */ `
+uniform vec3 uUp;
+uniform float uAltKm;
+uniform float uCount;
+uniform float uFar;
+uniform float uGrown;
+out vec2 vCell;
+flat out vec3 vX;
+flat out vec3 vZ;
+const float REACH[${KINDS}] = float[](${REACH.map((r) => r.toFixed(3)).join(', ')});
+void main() {
+  vec3 foot = aPlace.xyz + modelMatrix[3].xyz;
+  float dist = length(foot);
+  float d = dist / uFar;
+  float share = (1.0 - 0.7 * smoothstep(0.08, 0.55, d)) * (1.0 - smoothstep(0.6, 1.0, d));
+  // Trees that go shrink away one after another; the rest fill out a little to make up for them.
+  float size = clamp((share - float(gl_InstanceID) / uCount) * 12.0 + 0.04, 0.0, 1.0) * uGrown;
+  float portrait = handover(dist);
+  if (size <= 0.0 || portrait <= 0.0) {
+    gl_Position = vec4(0.0, 0.0, 0.0, -1.0);
+    return;
+  }
+  float kind = kindOf();
+  float height = aPlace.w * size;
+  float radius = REACH[int(kind)] * height * min(1.5, inversesqrt(max(share, 0.3)));
+  vec3 center = foot + uUp * height * 0.5;
+  vec3 X, Z;
+  axes(uUp, turnOf(), X, Z);
+  vec3 to = -normalize(center);
+  float rise = dot(to, uUp);
+  // Trees change to the next picture one by one as the view moves, never all at once.
+  float r1 = fract(float(gl_InstanceID) * 0.618034) - 0.5;
+  float r2 = fract(float(gl_InstanceID) * 0.754878) - 0.5;
+  float side = mod(floor(atan(dot(to, Z), dot(to, X)) / 6.2831853 * ${SIDES.toFixed(1)} + 0.5 + 0.8 * r1), ${SIDES.toFixed(1)});
+  float tier = clamp(floor(asin(clamp(rise, 0.0, 1.0)) * ${(180 / Math.PI / PITCH).toFixed(5)} + 0.5 + 0.3 * r2), 0.0, ${(TIERS - 1).toFixed(1)});
+  vec3 level = to - uUp * rise;
+  level = dot(level, level) > 1e-6 ? normalize(level) : X;
+  vec3 right = cross(uUp, level);
+  vec3 above = cross(to, right);
+  vCell = (vec2(side, kind * ${TIERS.toFixed(1)} + tier) + 0.5 + position.xy * 0.5) / vec2(${SIDES.toFixed(1)}, ${(KINDS * TIERS).toFixed(1)});
+  vX = X;
+  vZ = Z;
+  lightTree(foot, uUp, uAltKm, portrait);
+  vPlain = 0.85 * smoothstep(0.3, 0.85, d);
+  // Stand the picture before the crown, not through its middle, or slopes would cut it off.
+  float pull = min(0.5 * dist, radius * 0.7);
+  project((center + (right * position.x + above * position.y) * radius) * (1.0 - pull / dist));
+}`;
+
+const PORTRAIT_FRAGMENT = FRAGMENT_SHARED + /* glsl */ `
+uniform sampler2D uPortraits;
+uniform sampler2D uNormals;
+in vec2 vCell;
+flat in vec3 vX;
+flat in vec3 vZ;
+void main() {
+  if (dither() >= vAir.a * 2.0) discard;
+  vec4 look = texture(uPortraits, vCell);
+  vec2 px = vCell * vec2(textureSize(uPortraits, 0));
+  cut(look.a * (1.0 + 0.22 * max(0.0, 0.5 * log2(max(dot(dFdx(px), dFdx(px)), dot(dFdy(px), dFdy(px)))))));
+  vec3 n = texture(uNormals, vCell).xyz * 2.0 - 1.0;
+  shade(look.rgb, normalize(vX * n.x + vUp * n.y + vZ * n.z));
+}`;
+
+export interface GroveUniforms {
+  uUp: THREE.IUniform<THREE.Vector3>;
+  uAltKm: THREE.IUniform<number>;
+  uCount: THREE.IUniform<number>;
+  /** Distance at which the last trees go. */
+  uFar: THREE.IUniform<number>;
+  /** 0..1 while a new grove appears. */
+  uGrown: THREE.IUniform<number>;
+}
+
+export interface TreeTextures {
+  twigs: THREE.Texture;
+  portraits: THREE.WebGLRenderTarget;
+}
+
+export function createTreeMaterials(globals: Globals, uLogFC: THREE.IUniform<number>, art: TreeTextures, coverage: boolean) {
+  const grove: GroveUniforms = {
+    uUp: { value: new THREE.Vector3() }, uAltKm: { value: 0 }, uCount: { value: 1 }, uFar: { value: 1 }, uGrown: { value: 1 },
+  };
+  /** Distances between which models hand over to portraits. */
+  const uNear = { value: new THREE.Vector2() };
+  const common = {
+    glslVersion: THREE.GLSL3, side: THREE.DoubleSide, alphaToCoverage: coverage, defines: coverage ? { COVERAGE: 1 } : {},
+  } as const;
+  const model = new THREE.ShaderMaterial({
+    ...common, vertexShader: MODEL_VERTEX, fragmentShader: MODEL_FRAGMENT, uniforms: { ...globals, uLogFC, uNear, uTwigs: { value: art.twigs } },
+  });
+  const portrait = new THREE.ShaderMaterial({
+    ...common, vertexShader: PORTRAIT_VERTEX, fragmentShader: PORTRAIT_FRAGMENT,
+    uniforms: { ...globals, ...grove, uLogFC, uNear, uPortraits: { value: art.portraits.textures[0] }, uNormals: { value: art.portraits.textures[1] } },
+  });
+  return { model, portrait, grove, uNear };
+}

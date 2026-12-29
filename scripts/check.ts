@@ -1,0 +1,352 @@
+/** Browser checks against a running dev or preview server.
+ *  tsx scripts/check.ts frames | zoom | ui | touch | soak   (each takes about a minute)
+ *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
+ *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
+ *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
+ *  imitates a high-density screen, with the resolution governor on as users have it. */
+import type { Page } from 'playwright-core';
+import { goTo, idlePace, openBrowser, openPage } from './browser';
+
+const mode = process.argv[2] ?? 'ui';
+const seconds = Number(process.argv[3] ?? 50);
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  if (!ok) failures++;
+  console.log(`${ok ? 'pass' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+};
+const quantile = (a: number[], q: number) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(q * a.length))] ?? 0;
+
+const browser = await openBrowser();
+const pace = mode === 'frames' || mode === 'zoom' ? await idlePace(browser) : 0;
+if (pace > 20) console.log(`      this browser draws at most ${Math.round(1000 / pace)} frames a second, even when idle`);
+const errors: string[] = [];
+const page = await openPage(browser, 'meridian');
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+
+/** Starts recording the gaps between animation frames. */
+const record = (p: Page) => p.evaluate(() => {
+  const w = window as unknown as { gaps: number[]; stop: boolean };
+  w.gaps = [];
+  w.stop = false;
+  let last = performance.now();
+  const tick = (t: number) => {
+    w.gaps.push(t - last);
+    last = t;
+    if (!w.stop) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+});
+const recorded = (p: Page) => p.evaluate(() => {
+  const w = window as unknown as { gaps: number[]; stop: boolean };
+  w.stop = true;
+  return w.gaps.slice(2);
+});
+const state = () => page.evaluate(() => {
+  const e = window.__earth!.engine;
+  const n = e.nav!;
+  const s = e.world!.terrain.stats;
+  return { ...n.state, altitude: n.altitude, clearance: n.clearance, flying: !!n.flight, ...s, gpuTextures: e.renderer.info.memory.textures, gpuGeometries: e.renderer.info.memory.geometries, heap: (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0, seed: e.world!.atlas.config.seedText };
+});
+
+if (mode === 'frames') {
+  // Steady cost of a settled view, with nothing left to generate.
+  const dense = Number(process.env.EARTH_DPR ?? 1) > 1;
+  const only = process.argv[3]?.split(',');
+  for (const [name, lat, lon, range, tilt] of [['orbit', 0, 85, 1.75e7, 0], ['region', -10, 85, 2.5e6, 0], ['range', 0.9, 77.2, 60_000, 55], ['valley', 1.4, 78, 4000, 72], ['ground', 1.4, 78, 60, 80]] as const) {
+    if (only && !only.includes(name)) continue;
+    const ms = await goTo(page, { seed: 'meridian', lat, lon, range, tilt }, 25_000);
+    if (dense) {
+      await page.evaluate(() => (window.__earth!.engine.governor.enabled = true));
+      await page.waitForTimeout(4000);
+    }
+    await record(page);
+    await page.waitForTimeout(1500);
+    const scale = await page.evaluate(() => window.__earth!.engine.governor.renderScale);
+    const g = await recorded(page);
+    const s = await state();
+    check(`${name} holds a steady frame rate`, quantile(g, 0.5) < Math.max(25, pace * 1.1), `median ${quantile(g, 0.5).toFixed(1)} ms, 95th ${quantile(g, 0.95).toFixed(1)} ms, ${s.drawn} tiles, settled in ${(ms / 1000).toFixed(1)} s${dense ? `, resolution ×${scale.toFixed(2)}` : ''}`);
+  }
+}
+
+if (mode === 'zoom') {
+  await page.mouse.move(700, 380);
+  await record(page);
+  const trail: { altitude: number; clearance: number; drawn: number }[] = [];
+  for (let i = 0; i < 130; i++) {
+    await page.mouse.wheel(0, -160);
+    await page.waitForTimeout(90);
+    if (i % 3 === 0) trail.push(await state());
+  }
+  await page.waitForTimeout(1500);
+  const down = await recorded(page);
+  const low = await state();
+  check('scrolling descends from orbit to the ground', low.clearance < 400, `${Math.round(low.clearance)} m above ground`);
+  check('altitude falls steadily', trail.every((t, i) => i === 0 || t.altitude <= trail[i - 1].altitude * 1.02));
+  check('the camera never enters terrain', trail.every((t) => t.clearance > 1.4), `lowest ${Math.min(...trail.map((t) => t.clearance)).toFixed(1)} m`);
+  check('terrain is always on screen', trail.every((t) => t.drawn > 0));
+  check('frames keep pace while tiles stream', quantile(down, 0.5) < Math.max(34, pace * 1.1) && quantile(down, 0.99) < 120, `median ${quantile(down, 0.5).toFixed(1)}, 95th ${quantile(down, 0.95).toFixed(1)}, 99th ${quantile(down, 0.99).toFixed(1)}, worst ${Math.max(...down).toFixed(0)} ms`);
+  for (let i = 0; i < 90; i++) {
+    await page.mouse.wheel(0, 260);
+    await page.waitForTimeout(70);
+  }
+  await page.waitForTimeout(2500);
+  const high = await state();
+  check('scrolling back returns to orbit', high.altitude > 1e7, `${Math.round(high.altitude / 1000)} km`);
+}
+
+if (mode === 'ui') {
+  const settled = async () => {
+    await page.waitForFunction(() => !window.__earth!.engine.nav!.flight, null, { timeout: 30_000 });
+    await page.waitForTimeout(150);
+  };
+  // Let go while still moving, as a hand does. A busy computer can deliver the release late
+  // enough to look like a deliberate stop, so the glide gets three tries.
+  let moved = 0;
+  let glided = 0;
+  for (let attempt = 0; attempt < 3 && glided < 1e-3; attempt++) {
+    const before = await state();
+    await page.mouse.move(640, 400);
+    await page.mouse.down();
+    for (let i = 1; i < 12; i++) await page.mouse.move(640 - i * 14, 400 + i * 5);
+    await Promise.all([page.mouse.move(472, 460), page.mouse.up()]);
+    const dragged = await state();
+    await page.waitForTimeout(150);
+    moved = Math.abs(dragged.lon - before.lon);
+    glided = Math.abs((await state()).lon - dragged.lon);
+  }
+  check('dragging moves the globe', moved > 0.05);
+  check('the globe keeps turning after release', glided > 1e-3);
+
+  await page.click('#b-random');
+  await settled();
+  const there = await state();
+  const light = await page.evaluate(() => (window.__earth!.engine as unknown as { post: { sceneLight: number | null } }).post.sceneLight);
+  check('the light meter reads the scene', process.env.EARTH_LACKS?.includes('readPixels') ? light === null : light !== null && light > 0 && light < 100, String(light));
+  check('random destination lands somewhere close', there.range < 2e5 && there.clearance > 1.4, `${Math.round(there.range / 1000)} km away, biome ${await page.textContent('#r-biome')}`);
+
+  const tilt0 = there.tilt;
+  await page.mouse.move(640, 400);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(760, 330, { steps: 8 });
+  await page.mouse.up({ button: 'right' });
+  const turned = await state();
+  check('right-drag turns and tilts', Math.abs(turned.heading - there.heading) > 0.05 && turned.tilt !== tilt0);
+  await page.click('#b-north');
+  await page.waitForTimeout(1600);
+  check('compass faces north', Math.abs((await state()).heading) < 0.02);
+  const r0 = (await state()).range;
+  await page.keyboard.press('Equal');
+  await page.waitForTimeout(900);
+  check('plus key zooms in', (await state()).range < r0 * 0.9);
+  const p0 = await state();
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(700);
+  await page.keyboard.up('KeyW');
+  check('W moves forward', (await state()).lat > p0.lat);
+
+  // Links: the address must restore this exact view. Let the glide end first.
+  await page.waitForFunction(() => {
+    const w = window as unknown as { was?: string };
+    const s = JSON.stringify(window.__earth!.engine.nav!.state);
+    const still = w.was === s;
+    w.was = s;
+    return still;
+  }, null, { polling: 400, timeout: 15_000 });
+  await page.click('#b-share');
+  const link = page.url();
+  const opened = Date.now();
+  const here = await state();
+  const second = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await second.goto(link);
+  await second.waitForFunction(() => window.__earth?.engine.world?.terrain.ready, null, { timeout: 25_000 });
+  console.log(`      the link opened in ${((Date.now() - opened) / 1000).toFixed(1)} s`);
+  // That page has never been opened before, so it greets its visitor. This one has.
+  await second.waitForFunction(() => document.getElementById('loading')!.classList.contains('done'), null, { timeout: 25_000 });
+  const greeted = await second.isVisible('#welcome');
+  await second.click('#b-welcomed');
+  check('a first visit explains the controls, a later one does not', greeted && !(await second.isVisible('#welcome')) && !(await page.isVisible('#welcome')) && (await second.evaluate(() => localStorage.getItem('welcomed'))) === 'yes');
+  const covered: string[] = [];
+  for (const [w, h] of [[1280, 800], [390, 844], [844, 390], [667, 375], [320, 568]]) {
+    await second.setViewportSize({ width: w, height: h });
+    const hit = await second.evaluate(() => {
+      const [a, b] = ['.readout', '.rail'].map((s) => document.querySelector(s)!.getBoundingClientRect());
+      return (a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom) || a.left < 0 || a.right > innerWidth || a.top < 0 || b.left < 0 || b.top < 0;
+    });
+    if (hit) covered.push(`${w}×${h}`);
+  }
+  check('buttons and readout keep apart in every window', covered.length === 0, covered.join(', '));
+  const licences = await second.evaluate(async () => (await fetch('./licences.txt')).text());
+  check('the site carries the licences of what it contains', /three\.js authors/.test(licences) && /SIL OPEN FONT LICENSE/i.test(licences));
+  const there2 = await second.evaluate(() => ({ ...window.__earth!.engine.nav!.state }));
+  await second.close();
+  check('a shared link restores the view', Math.hypot(there2.lat - here.lat, there2.lon - here.lon) * 6_371_000 < here.range * 1e-3 && Math.abs(there2.range / here.range - 1) < 0.01, `${(Math.hypot(there2.lat - here.lat, there2.lon - here.lon) * 6_371_000).toFixed(1)} m apart at ${Math.round(here.range)} m, range ×${(there2.range / here.range).toFixed(3)}`);
+
+  await page.click('#b-orbit');
+  await settled();
+  check('return to orbit', (await state()).altitude > 1e7);
+  await page.click('#b-discover');
+  await page.waitForTimeout(400);
+  check('discovery mode starts', (await page.getAttribute('#b-discover', 'aria-pressed')) === 'true');
+  await page.mouse.move(640, 400);
+  await page.mouse.wheel(0, -100);
+  await page.waitForTimeout(300);
+  check('touching the controls ends discovery', (await page.getAttribute('#b-discover', 'aria-pressed')) === 'false');
+
+  await page.click('#b-settings');
+  check('settings open', await page.isVisible('#settings'));
+  await page.locator('#i-time').fill('18');
+  await page.selectOption('#i-rate', '0');
+  const hours = await page.evaluate(() => window.__earth!.engine.clock.localHours(window.__earth!.engine.nav!.state.lon));
+  check('local time can be set', Math.abs(hours - 18) < 0.2, hours.toFixed(2));
+  await page.fill('#i-seed', 'second world');
+  await page.click('#f-seed button');
+  await page.waitForFunction(() => window.__earth!.engine.world?.atlas.config.seedText === 'second world' && window.__earth!.engine.world.terrain.ready, null, { timeout: 25_000 });
+  check('a new seed creates a new world', (await state()).seed === 'second world');
+  await page.keyboard.press('Escape');
+  await page.mouse.click(640, 400);
+  await page.keyboard.press('KeyH');
+  await page.waitForTimeout(500);
+  check('H hides the interface', await page.evaluate(() => document.getElementById('ui')!.classList.contains('hidden')));
+
+  // An uneven window, so that most resolutions do not come out as whole pixels by themselves.
+  await page.setViewportSize({ width: 1283, height: 797 });
+  await page.waitForTimeout(300);
+  const uneven = await page.evaluate(() => {
+    const e = window.__earth!.engine;
+    const gl = e.renderer.getContext();
+    const { target } = (e as unknown as { post: { target: { width: number; height: number } } }).post;
+    const bad: string[] = [];
+    for (let s = 1; s > 0.54; s -= 0.05) {
+      e.governor.renderScale = s;
+      e.resize();
+      e.step(0);
+      const drawn = [...(gl.getParameter(gl.VIEWPORT) as Int32Array)].slice(2).join('×');
+      const canvas = `${e.canvas.width}×${e.canvas.height}`;
+      if (drawn !== canvas || `${target.width}×${target.height}` !== canvas) bad.push(`${canvas} drawn as ${drawn}`);
+    }
+    e.governor.renderScale = 1;
+    e.resize();
+    return bad;
+  });
+  check('the picture fills the canvas exactly at every resolution', uneven.length === 0, uneven[0]);
+  const samples = await page.evaluate(() => {
+    const e = window.__earth!.engine;
+    const { target } = (e as unknown as { post: { target: { samples: number } } }).post;
+    return (['low', 'high'] as const).map((q) => {
+      e.setQuality(q);
+      return target.samples;
+    });
+  });
+  check('edge smoothing follows the chosen quality', samples[0] === 0 && samples[1] >= 2, samples.join(' then '));
+}
+
+if (mode === 'touch') {
+  // Real touch events on a phone-sized, high-density page with the settings a phone gets.
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  phone.on('pageerror', (e) => errors.push(e.message));
+  await phone.goto(`${page.url().split('#')[0]}#seed=meridian`);
+  await phone.waitForFunction(() => window.__earth?.engine.world?.terrain.ready, null, { timeout: 25_000 });
+  await phone.waitForTimeout(1500);
+  const cdp = await phone.context().newCDPSession(phone);
+  type Finger = [number, number];
+  const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', fingers: Finger[]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: fingers.map(([x, y], id) => ({ x, y, id })) });
+  const gesture = async (path: (t: number) => Finger[], steps = 14) => {
+    await send('touchStart', path(0));
+    for (let i = 1; i <= steps; i++) {
+      await send('touchMove', path(i / steps));
+      await phone.waitForTimeout(16);
+    }
+    await send('touchEnd', []);
+  };
+  const look = () => phone.evaluate(() => ({ ...window.__earth!.engine.nav!.state, flying: !!window.__earth!.engine.nav!.flight }));
+  const rest = async () => {
+    await phone.waitForFunction(() => !window.__earth!.engine.nav!.flight, null, { timeout: 30_000 });
+    await phone.waitForTimeout(1200);
+  };
+  check('a phone starts on Low quality', await phone.evaluate(() => (document.getElementById('i-quality') as HTMLSelectElement | null)?.value) === 'low');
+  let a = await look();
+  await gesture((t) => [[200 - 90 * t, 420 + 20 * t]]);
+  let b = await look();
+  check('one finger turns the globe', Math.abs(b.lon - a.lon) > 0.05);
+  await rest();
+  a = await look();
+  await gesture((t) => [[195 - 30 - 60 * t, 420], [195 + 30 + 60 * t, 420]]);
+  await rest();
+  b = await look();
+  check('spreading two fingers zooms in', b.range < a.range * 0.6, `×${(b.range / a.range).toFixed(2)}`);
+  await phone.tap('#b-random');
+  await rest();
+  a = await look();
+  await gesture((t) => [[195 - 80 * Math.cos(t), 420 - 80 * Math.sin(t)], [195 + 80 * Math.cos(t), 420 + 80 * Math.sin(t)]]);
+  await rest();
+  b = await look();
+  check('twisting two fingers turns the view', Math.abs(b.heading - a.heading) > 0.5, `${((b.heading - a.heading) * 57.3).toFixed(0)}°`);
+  await gesture((t) => [[150, 460 - 120 * t], [240, 460 - 120 * t]]);
+  await rest();
+  a = await look();
+  check('sliding two fingers tilts the view', Math.abs(a.tilt - b.tilt) > 0.1, `${((a.tilt - b.tilt) * 57.3).toFixed(0)}°`);
+  for (let i = 0; i < 2; i++) {
+    await send('touchStart', [[195, 520]]);
+    await send('touchEnd', []);
+    await phone.waitForTimeout(90);
+  }
+  await rest();
+  b = await look();
+  check('a double tap flies closer', b.range < a.range * 0.8, `×${(b.range / a.range).toFixed(2)}`);
+  check('the page itself never scrolls or zooms', await phone.evaluate(() => scrollX === 0 && scrollY === 0 && (visualViewport?.scale ?? 1) === 1));
+  if (process.argv[3]) await phone.screenshot({ path: process.argv[3] });
+  await phone.close();
+}
+
+if (mode === 'soak') {
+  // Discovery on fast-forward: simulated time runs ahead of the clock on the wall.
+  const speed = 6;
+  await page.evaluate(() => (window.__earth!.engine.clock.paused = false));
+  await page.keyboard.press('KeyV');
+  await page.evaluate((speed) => {
+    const e = window.__earth!.engine;
+    const step = e.step.bind(e);
+    e.step = (dt: number) => {
+      const update = e.nav!.update.bind(e.nav!);
+      const frame = e.onFrame;
+      // Extra navigation steps between drawn frames; drawing happens once.
+      for (let i = 1; i < speed; i++) {
+        frame(dt);
+        update(dt);
+      }
+      step(dt);
+    };
+  }, speed);
+  const log: Awaited<ReturnType<typeof state>>[] = [];
+  const t0 = Date.now();
+  let flights = 0;
+  let flying = false;
+  let worst = Infinity;
+  while (Date.now() - t0 < seconds * 1000) {
+    await page.waitForTimeout(250);
+    const s = await state();
+    if (s.flying && !flying) flights++;
+    flying = s.flying;
+    worst = Math.min(worst, s.clearance);
+    log.push(s);
+  }
+  const mb = (n: number) => (n / 1e6).toFixed(0);
+  const early = quantile(log.slice(Math.floor(log.length * 0.3), Math.floor(log.length * 0.6)).map((s) => s.heap), 0.1);
+  const late = quantile(log.slice(Math.floor(log.length * 0.7)).map((s) => s.heap), 0.1);
+  check('discovery keeps visiting places', flights >= 4, `${flights} flights in ${seconds * speed} simulated seconds`);
+  check('the camera never enters terrain', worst > 1.4, `lowest ${worst.toFixed(1)} m`);
+  check('terrain is always on screen', log.every((s) => s.drawn > 0));
+// The cache may overshoot while a view needs more tiles than usual, but never keeps growing.
+  const limit = await page.evaluate(() => (window.__earth!.engine.world!.terrain as unknown as { settings: { cacheSize: number } }).settings.cacheSize);
+  const most = Math.max(...log.map((s) => s.slots));
+  check('tile memory stays within the cache limit', most <= limit * 1.15, `at most ${most} slots for a limit of ${limit}`);
+  check('every texture belongs to a slot or a fixed set', log.every((s) => s.gpuTextures <= s.slots * 2 + 40), `${log[log.length - 1].gpuTextures} textures for ${log[log.length - 1].slots} slots`);
+  check('script memory stays level', late < early * 1.35, `${mb(early)} MB then ${mb(late)} MB`);
+  console.log(`      ${log[log.length - 1].generated} tiles generated, ${log[log.length - 1].resident} kept`);
+}
+
+check('no errors were logged', errors.length === 0, errors[0]?.slice(0, 200));
+await browser.close();
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,323 @@
+# Procedural Earth
+
+**[Explore it in your browser](https://tpeek.github.io/procedural-earth/)**
+
+![The planet from space, half in sunlight](public/preview.jpg)
+
+An Earth-like planet that has never existed, explorable in a browser from 60,000 km up to
+standing height. Everything you see is computed from a text seed: there is no server, no
+map data, no API key and no large download. The same seed always gives the same world.
+
+![Mountain woods, a river valley, boreal forest, inside a rainforest, savanna, a palm shore](pictures/trees-and-canyons.jpg)
+
+## Run it
+
+Needs Node 22 or later, and a current Chrome, Firefox or Safari.
+
+```bash
+npm install
+npm run dev        # development server; prints the address
+npm run build      # type-check and build the static site into dist/
+npm run preview    # serve that build locally
+```
+
+`dist/` is plain static files with relative paths, so it works from any folder of any
+static host. For GitHub Pages, `.github/workflows/pages.yml` tests, builds and publishes
+on each push to `main`; set **Settings → Pages → Source** to "GitHub Actions" once. When building
+by hand for another host, give the address, or shared links will show no picture:
+
+```bash
+SITE_URL=https://example.org/earth npm run build
+```
+
+## Controls
+
+| Action | Mouse and keyboard | Touch |
+| --- | --- | --- |
+| Move | Drag, or `W` `A` `S` `D` / arrows (`Shift` is faster) | Drag |
+| Zoom toward a point | Scroll, `+` / `-` | Pinch |
+| Turn and tilt | Right-drag or `Shift`-drag, `Q` `E`, `R` `F` | Two-finger twist and slide |
+| Fly to a spot | Double-click | Double-tap |
+| Random destination | `G` | Button |
+| Return to orbit | `O` | Button |
+| Discovery mode | `V` | Button |
+| Face north, pause time, hide interface | `N`, `P`, `H` | Compass, settings |
+
+A first visit opens with a short list of these. Settings repeats it, and holds the world seed,
+local time, passage of time and quality. The address bar always describes the current seed, view
+and time, so copying it shares the exact place.
+
+## How it works
+
+A planet is built in two stages, because rivers and rain need to know about whole
+continents while a hillside must appear in milliseconds.
+
+**1. The atlas (once per seed, about 4 s in a worker).** A coarse simulation on a cube grid
+with cells about 40 km wide: plates and crust, uplift, volcanoes, river erosion, drainage,
+winds, rainfall and temperature. It yields smooth fields plus lists of rivers, lakes and
+places worth visiting. This is why rivers run downhill to the sea, deserts sit behind
+mountains, and snow follows height and latitude.
+
+**2. Tiles (on demand, in a pool of workers).** `Terrain.evaluate(direction, spacing)` returns
+the ground at any point, at any sampling distance. It bends and samples the atlas, then
+adds relief from 56 km down to about 2 m, with gullies that follow the fall line of the
+larger slopes. Tiles depend only on the seed and their address, never on where you have
+been. Below 0.6 m the ground shader adds texture. Tiles about 600 m wide also carry the trees.
+
+The heavy arithmetic is written twice, in TypeScript as the reference and in WebAssembly for
+speed:
+
+| Step | Reference | WebAssembly |
+| --- | --- | --- |
+| Reading the atlas; benches, dunes, shores, lakes and rivers | `ground.ts` | `groundWasm.ts` |
+| Noise and gullies | `octaves.ts` | `octavesWasm.ts` |
+| Slope and colour of every texel | `texels.ts`, `surface.ts` | `texelsWasm.ts` |
+| Smaller copies of the textures (mipmaps) | `mipmaps.ts` | `mipmapsWasm.ts` |
+
+Both versions do the same operations in the same order, so they agree to the last bit, and
+browsers that lack WebAssembly vector instructions show the same planet, only more slowly.
+`kernel.ts` picks one; `?kernel=js` in the address forces the TypeScript version. Both work in
+one block of memory, laid out in `layout.ts`, which also holds the worker's copy of the atlas
+(`atlasMemory.ts`). Volcanoes, one arctangent per axis and the planting of trees (`trees.ts`) run
+in TypeScript for both.
+
+```
+seed ─▶ atlas worker ─▶ Atlas ─▶ tile workers ─▶ TileData ─▶ GPU slots ─▶ frame
+                          │                                      ▲
+                          └▶ weather map, destinations   quadtree chooses tiles
+```
+
+| Folder | What lives there |
+| --- | --- |
+| `src/core` | Seeded random numbers, vectors, latitude/longitude, cube-sphere mapping |
+| `src/world` | The planet itself. No rendering code, so it also runs in tests and scripts |
+| `src/world/atlas` | Stage 1: tectonics, hydrology, climate |
+| `src/terrain` | Choosing, loading, fading and recycling tiles |
+| `src/workers` | Worker entry points and their message types |
+| `src/render` | Materials, atmosphere, clouds, stars, exposure |
+| `src/render/trees` | Models of five kinds of tree, pictures of them, and drawing the woods |
+| `src/nav` | Camera, input, flights, discovery mode |
+| `src/ui`, `src/app` | Interface; engine loop, clock, quality, links |
+
+Some decisions worth knowing before changing things:
+
+- **The same planet everywhere, to the last bit.** Browsers round `Math.sin`, `exp`, `atan`,
+  `hypot` and others differently in the last digit, which was enough to shift a river on some
+  seeds. `src/core/exact.ts` replaces them, using only operations that all must round alike.
+  Code that shapes the planet has to use it; `tests/exact.test.ts` fails if `src/core` or
+  `src/world` calls the built-in ones, and `npm run same-world` compares three browsers.
+- **Frame rate caps.** Safari draws 30 frames a second at most in Low Power Mode. The governor
+  learns the display's own pace, so that it does not blur the picture for nothing.
+- **The worker pool finds its own size.** It starts with two workers fewer than there are cores.
+  While views load, `poolTuner.ts` lets two neighbouring counts take turns and compares how many
+  tiles reach the screen per second. A larger count must be at least 6 % faster, because every
+  worker keeps a 20 MB copy of the planet. The result is saved for the next visit and checked
+  again after more tiles. A clear answer takes about 15 seconds of loading, a close one a minute
+  or two. The settings panel shows the count in use; `?workers=4` fixes it.
+- **Precision.** The camera is always at the origin. Tiles store 32-bit offsets from a
+  64-bit centre, and depth is a reversed float buffer (logarithmic where unsupported).
+- **No cracks or pops.** Shared edges are sampled at bit-identical points. Each tile also
+  carries its parent's shape and texture and blends toward them with distance. A parent
+  stays on screen until all of its visible children are ready.
+- **Loading order.** `select()` in `quadtree.ts` ranks a tile by how large it looks and how close
+  it is to the middle of the screen. The tiles that replace one share a rank, since none shows
+  before all are there. It asks up to three levels ahead, so that workers do not wait for one
+  level at a time. Once the picture is complete, it also fetches large tiles just outside it.
+  Without them, a turn of the view brought in one missing tile and its huge parent covered the
+  screen for a frame or two.
+- **Workers make the mipmaps.** Leaving it to the graphics card cost 1.1 to 1.8 ms of the picture's
+  time per tile in Chrome and Firefox (M1, Low Power Mode), so eight new tiles filled most of a
+  frame. `mipmaps.ts` and its port take 0.1 ms on a worker, and sending a finished tile now costs
+  0.4 ms. Distant ground also came out a little crisper.
+- **Low ground mixes hill sizes.** Gullies follow the slope. While the largest hills, 56 km across,
+  set it, gullies ran straight away from every summit and dry plains filled with the same flower.
+  On calm ground large hills are now lower, and those of 7 km and less some 40 % higher
+  (`YIELD` in `ground.ts`, `mixHills` and `mixPeaks` in `octaves.ts`). Mountains keep their shape,
+  and so do shores, which owe their bays and islands to large hills.
+  `tests/hills.test.ts` measures how strongly valleys point at one spot, and that hills remain.
+- **Lakes end at contour lines.** On the 40 km grid rivers run straight, so they decide only how
+  large a lake is. `fillLakes()` in `hydrology.ts` lets water rise from the deepest place on the
+  river until the lake has that size, and `routeWater()` then lays the rivers out again, into the
+  lake and out of it. When lakes were strips along their rivers, they looked like rulers.
+- **Desert lakes are as large as their rivers can keep full.** `evaporation()` in `climate.ts` says
+  what the air takes from open water. A lake grows only until that equals what flows in; then
+  nothing leaves it, and its rivers end there. Lakes with an outlet pass on what is left. Around a
+  closed lake lies a salt flat, limited to a rim: whole dry beds came to 300,000 km², thirty times
+  the largest on Earth. The rims still reach 60,000 km², since cells are 40 km wide.
+  The atlas keeps the salt as `CH.salt`, the height above the lake up to which the ground is salty.
+  `ground.ts` levels the hills there and `saltFlat()` in `surface.ts` colours it.
+- **Rivers find their level in the real ground.** The atlas knows heights every 40 km, but mountain
+  detail moves the ground by more than a kilometre in between. Rivers that kept the atlas level ran
+  along the top of walls or at the bottom of shafts. `riverLevels.ts` looks at the ground along
+  every mountain river, then lowers the water where needed, never uphill and never below the lake
+  or sea it feeds. It adds 0.3 to 0.5 s to the atlas on battery. The river part of `land()` in
+  `ground.ts` then widens deep valleys until nearly all sides stay below 70°, and lets every river
+  nearby shape the ground, so that valleys meet without steps. `tests/valleys.test.ts` holds the limits.
+- **Trees grow where the ground is painted as forest.** `trees.ts` reads the colours of the finished
+  tile, so the woods seen from the air are those met on the way down. Climate picks the kind:
+  broadleaf, conifer, rainforest giant, acacia or palm. Up to 90 m away on High they are models; beyond
+  that, each is a picture from the nearest of 32 sides, taken of the models at start-up. With distance
+  fewer are drawn, and the last ones take on the colour of the ground, which hides the edge of the
+  woods at 3 to 4 km. No image or model is downloaded: leaves are drawn by `twigTexture.ts`.
+- **Rivers and destinations live in warped space.** Atlas positions are not ground positions;
+  use `Terrain.unwarp()` to convert.
+- **Changing generation changes every world.** Bump `GENERATOR_VERSION` in
+  `src/world/config.ts` when published links should stop pretending to match.
+- **Change ground, noise and colours in both places.** Each reference in the table above must
+  stay in step with its port. `npm test` compares them bit by bit and fails at the smallest
+  difference. There is no compiler to install: `src/core/wasm.ts` assembles the module while
+  the planet is generated.
+- **World variants** are a `WorldPreset` (radius, crust, relief, temperature, moisture…). Only
+  the Earth-like one is tuned and exposed.
+
+## Tests and tools
+
+```bash
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, lakes and salt flats, mipmaps, loading order, worker pool, navigation, links
+npm run check -- ui            # real browser: every control, links, a new seed
+npm run check -- zoom          # orbit to ground and back, with frame times and clearance
+npm run check -- frames        # steady frame time at five heights
+npm run check -- soak          # accelerated discovery; watches memory and clearance
+npm run check -- touch         # real multi-touch events on a phone-sized page (Chrome only)
+npm run same-world             # is it the same planet in three browsers, in WebAssembly and in TypeScript?
+npm run shots -- out meridian "peak:@summit/1,22000,68"    # screenshots of named places
+npm run maps -- meridian       # diagnostic maps of the atlas
+npm run bench                  # atlas and tile generation times, WebAssembly against TypeScript
+npm run profile                # frame cost with clouds, shadows and terrain switched off
+```
+
+`check`, `shots` and `profile` drive an installed Google Chrome. Start the server first with
+`npm run dev -- --port 5183`, or set `EARTH_URL` to another address. Run them one at a time, on
+an otherwise idle computer: anything else that is busy distorts the timings.
+
+| Variable | Effect |
+| --- | --- |
+| `EARTH_BROWSER=firefox` or `webkit` | Uses Firefox or Safari's engine, as packaged by Playwright (`npx playwright-core install firefox webkit`) |
+| `EARTH_LACKS=EXT_clip_control,readPixels` | Hides graphics features, to run the paths taken by devices without them |
+| `EARTH_DPR=2` | Imitates a high-density screen |
+| `EARTH_QUALITY=low`, `medium` or `ultra` | Checks another quality than High |
+
+## Measured performance
+
+On an Apple M1 (8 cores), 1280 × 800 window at standard density, High quality, December 2026,
+on battery in Low Power Mode. Expect better when plugged in. WebKit is Safari's engine; it
+stops at 30 fps in Low Power Mode even on an empty page.
+
+| | Chrome | Firefox | WebKit |
+| --- | --- | --- | --- |
+| First view of the default planet | 6 to 7 s | 8 to 9 s | 6 s |
+| That view fully sharp | 9 to 10 s | 12 to 13 s | 8 s |
+| Steady median, at all five heights tested | 60 fps | 60 fps | 30 fps (its cap) |
+| Scrolling from orbit to 2 m above the ground: median | 16.7 ms | 16.7 ms | 34 ms |
+| The same: 99 % of frames within | 83 ms | 67 ms | 58 to 112 ms |
+| Sharp again after a jump | 2 to 8 s | 3 to 8 s | 2 to 5 s |
+
+Making one tile on the same Mac on mains power, one worker busy (Firefox and WebKit report whole
+milliseconds only):
+
+| | Chrome | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Ordinary ground, levels 8 and 11 | 7 ms | 7 to 8 ms | 8 ms |
+| Whole continents and regions, levels 2 to 6 | 7 to 9 ms | 7 to 10 ms | 7 to 10 ms |
+| Along a large river, levels 8 and 12 | 8 to 9 ms | 9 to 10 ms | 9 to 10 ms |
+
+In TypeScript the same tiles take 17 to 26 ms (measured in Node). Low Power Mode made every tile
+about 1.6 times slower when last measured, before the ground steps moved to WebAssembly.
+
+How long a view of a new place takes to become sharp also depends on the number of workers. Mains
+power, 14 places, each loaded once with either count, measured while tiles still took a third longer:
+
+| | Chrome | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Six workers, the first guess | 1.57 s | 1.70 s | 2.02 s |
+| Eight workers | 1.39 s | 1.66 s | 1.74 s |
+| Count the pool chose by itself | 8 | 6 | 8 |
+
+The page takes in up to eight finished tiles per frame. On mains power a new place is then sharp
+after 0.9 to 1.0 s in Chrome and 1.1 s in Firefox and WebKit. In Low Power Mode it takes 2.1 to
+2.8 s with the six workers that the pool picks there; eight were clearly faster only in WebKit, by 13 %.
+
+Frames during three long flights in Low Power Mode, before and after workers made the mipmaps
+(WebKit stops at 30 fps there and was not compared):
+
+| Share of frames | Chrome before | Chrome now | Firefox before | Firefox now |
+| --- | --- | --- | --- | --- |
+| Longer than 25 ms | 13 % | 9 % | 30 % | 22 % |
+| Longer than 40 ms | 5.3 % | 3.0 % | 9.9 % | 2.5 % |
+
+The middle of the picture comes first. Time until the middle third is sharp after a jump, on
+average over six or nine places, not counting the 0.45 s in which new detail fades in:
+
+| | Before | With the middle first |
+| --- | --- | --- |
+| Chrome, 1280 × 800, 8 workers | 0.6 s | 0.3 s |
+| Chrome, 1280 × 800, 2 workers | 1.3 s | 0.6 s |
+| Chrome, 1728 × 1000, 4 workers | 1.1 to 1.5 s | 0.6 to 0.7 s |
+| Firefox and WebKit, 1280 × 800, 4 workers | 0.8 to 0.9 s | 0.4 s |
+
+The slowest single jump took 1.0 s, or 1.2 s while the Mac was busy with something else. The whole
+picture takes about as long as before.
+
+The best count changes with whatever else the computer is doing, so expect other results on
+other days.
+
+In Chrome only:
+
+| | |
+| --- | --- |
+| Discovery on fast-forward, 5 to 15 simulated minutes | script memory stays level; the tile cache keeps to its limit within 8 tiles, with eight workers (once it was 43 over on High, with room for 560) |
+| Download | about 0.8 MB before compression |
+
+On a high-density (Retina) screen, High draws 1.5 pixels per CSS pixel. On the same Mac on mains
+power, one frame at full resolution takes this long in Chrome; 60 fps allows 16.7 ms:
+
+| Window | Orbit | 2,500 km | Valley | Eye level |
+| --- | --- | --- | --- | --- |
+| 1280 × 800 | 10 ms | 14 ms | 13 ms | 15 ms |
+| 1728 × 1000 | 14 ms | 22 ms | 23 ms | 28 ms |
+
+Where that is too long, the frame governor lowers the resolution, in the larger window to 80 or
+90 %, so the picture is softer. Turn off "Lower resolution when slow" in settings to trade speed
+for sharpness. Low Power Mode has not been measured since these numbers improved.
+
+Trees cost little, because they hide ground that is dearer to draw. One frame in Chrome, High,
+1280 × 800, on battery in Low Power Mode while other programs were busy:
+
+| View | Trees drawn | With trees | Without |
+| --- | --- | --- | --- |
+| Rainforest from 2 km | 58,000 | 20 ms | 21 ms |
+| Rainforest from 300 m | 83,000 | 14 ms | 16 ms |
+| Standing in a boreal forest | 98,000 | 21 ms | 17 ms |
+| Savanna at eye level | 2,000 | 20 ms | 19 ms |
+
+At twice the density no view was more than 1 ms slower with trees.
+
+## Current limitations
+
+- **Trees are the only plants.** No shrubs, grass or rocks as objects, so open ground is still flat
+  at eye level. Every tree of a kind has the same shape, turned and scaled. They do not move in wind.
+- **Mountains and trees cast no shadows** on the ground; slopes are only shaded by their angle, and
+  the floor of a forest is darkened with a pattern.
+- **Clouds are two thin decks**, convincing from above and plain from below. Passing through
+  one is a fade, not a volume. There is no rain or ground fog.
+- **Rivers** run in real valleys, but long reaches are straight and equally wide. No waterfalls or
+  braids. Diagonal banks can show a dotted dark line from close by.
+- **Dry hills** can still show a faint star of gullies here and there from about 200 km up.
+- **Tiles sharpen gradually.** After a long jump the middle is sharp within about a second on the
+  Mac above, fade included, but the edges take up to twice as long with few workers or in large
+  windows. A quick turn of the view can still show coarse ground for a frame.
+- **Safari's engine pauses once** for about 0.3 s on most long descents. The cause is not known yet.
+- **Sea ice, lakes and seasons** do not change with time. Night has moonlight but no moon.
+- **Tested on one Mac only.** Chrome, Firefox and WebKit (the engine inside Safari) pass the
+  same checks there. Safari itself, Windows, Android and iPhone are untested; phone layout,
+  touch and missing graphics features were only imitated in Chrome.
+
+See [BACKLOG.md](BACKLOG.md) for what comes next.
+
+## Licences
+
+This project is under the [MIT licence](LICENSE).
+
+The site contains three.js (MIT) and the typeface Instrument Sans (SIL Open Font License 1.1). The
+build collects their licence texts in `licences.txt`, which Settings links to; a new entry under
+`dependencies` in `package.json` is included by itself.

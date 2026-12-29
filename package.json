@@ -1,0 +1,37 @@
+{
+  "name": "procedural-earth",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "A browser-based explorer for a procedurally generated, Earth-like planet.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "tsx scripts/check.ts",
+    "same-world": "tsx scripts/same-world.ts",
+    "shots": "tsx scripts/shots.ts",
+    "maps": "tsx scripts/atlas-maps.ts",
+    "bench": "tsx scripts/bench.ts",
+    "profile": "tsx scripts/gpu-profile.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/instrument-sans": "^6.0.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "playwright-core": "^1.66.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

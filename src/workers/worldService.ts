@@ -1,0 +1,172 @@
+/** Main-thread face of the generation workers: one atlas job, then a tile pool. */
+import { recall, remember } from '../app/storage';
+import type { Vec3 } from '../core/math';
+import type { Progress } from '../world/atlas/buildAtlas';
+import type { Atlas } from '../world/atlas/format';
+import type { WorldConfig } from '../world/config';
+import type { TileData, TileKey, TileOptions } from '../world/tileBuilder';
+import { PoolTuner } from './poolTuner';
+import type { AtlasRequest, AtlasResponse, ProbeResult, TileRequest, TileResponse } from './protocol';
+
+/** Compiled along with the first atlas; the same for every world. */
+let kernel: WebAssembly.Module | null = null;
+
+export function generateAtlas(config: WorldConfig, onProgress: Progress): Promise<Atlas> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./atlas.worker.ts', import.meta.url), { type: 'module' });
+    const finish = (fn: () => void) => {
+      worker.terminate();
+      fn();
+    };
+    worker.onmessage = (e: MessageEvent<AtlasResponse>) => {
+      const m = e.data;
+      if (m.type === 'progress') onProgress(m.fraction, m.stage);
+      else if (m.type === 'done') {
+        kernel = m.kernel;
+        finish(() => resolve(m.atlas));
+      }
+      else finish(() => reject(new Error(m.message)));
+    };
+    worker.onerror = (e) => finish(() => reject(new Error(e.message || 'World generation failed')));
+    const req: AtlasRequest = { config };
+    worker.postMessage(req);
+  });
+}
+
+/** A first guess, until the pool has measured: leave a core each to the page and to drawing. */
+export function defaultWorkerCount(cores = navigator.hardwareConcurrency || 4): number {
+  return Math.max(1, Math.min(8, cores - 2));
+}
+
+/** Where the measured count is kept for the next visit. */
+const SAVED = 'workers';
+
+interface Slot {
+  worker: Worker;
+  /** Tiles it is making or has waiting. */
+  busy: number;
+  /** Questions about single points it has yet to answer. */
+  asked: number;
+}
+
+/** A pool that finds its own size. Each worker holds one tile plus one queued, so it never
+ *  idles between messages yet stale requests cannot pile up behind the camera. */
+export class TileWorkerPool {
+  /** Workers that can be given work, oldest first. */
+  private readonly slots: Slot[] = [];
+  /** Started later and not ready yet. */
+  private readonly joining = new Set<Worker>();
+  private nextId = 1;
+  private readonly tiles = new Map<number, { slot: Slot; done: (t: TileData, ms: number) => void }>();
+  private readonly probes = new Map<number, { slot: Slot; done: (r: ProbeResult) => void }>();
+  /** Absent when the address fixes the count. */
+  private readonly tuner: PoolTuner | null;
+  private readonly reference: boolean;
+  static readonly DEPTH = 2;
+
+  constructor(private readonly atlas: Atlas) {
+    // `?kernel=js` runs the TypeScript reference instead of WebAssembly and `?workers=3`
+    // fixes the number of workers, both for comparisons.
+    const query = new URLSearchParams(location.search);
+    this.reference = query.get('kernel') === 'js';
+    const fixed = Math.min(16, Math.floor(Number(query.get('workers'))));
+    const cores = navigator.hardwareConcurrency || 4;
+    const saved = Number(recall(SAVED));
+    this.tuner = fixed >= 1 ? null
+      : new PoolTuner(Math.min(8, Math.max(2, cores)), saved >= 1 ? saved : defaultWorkerCount(), saved >= 1, (n) => remember(SAVED, String(n)));
+    const count = this.tuner?.best ?? fixed;
+    for (let i = 0; i < count; i++) this.slots.push(this.start());
+  }
+
+  private start(): Slot {
+    const worker = new Worker(new URL('./tile.worker.ts', import.meta.url), { type: 'module' });
+    const slot: Slot = { worker, busy: 0, asked: 0 };
+    worker.onmessage = (e: MessageEvent<TileResponse>) => {
+      const m = e.data;
+      if (m.type === 'ready') {
+        if (this.joining.delete(worker)) this.slots.push(slot);
+      } else if (m.type === 'tile') {
+        const job = this.tiles.get(m.id);
+        this.tiles.delete(m.id);
+        slot.busy--;
+        job?.done(m.tile, m.ms);
+      } else {
+        const probe = this.probes.get(m.id);
+        this.probes.delete(m.id);
+        slot.asked--;
+        probe?.done(m.result);
+      }
+    };
+    const req: TileRequest = { type: 'atlas', atlas: this.atlas, kernel: this.reference ? null : kernel };
+    worker.postMessage(req);
+    return slot;
+  }
+
+  /** Adds a worker. It gets no tiles until it says it is ready, because it may never be: a
+   *  page left open can outlive the file it needs when the site is updated. */
+  private grow(): void {
+    const { worker } = this.start();
+    this.joining.add(worker);
+    worker.onerror = () => {
+      if (!this.joining.delete(worker)) return;
+      worker.terminate();
+      this.tuner?.limit(this.slots.length);
+    };
+  }
+
+  /** Call every frame with the tiles that reached the screen since the last call and the
+   *  number the view still lacks, so that the pool can learn its best size. */
+  observe(now: number, taken: number, missing: number): void {
+    const { tuner, slots } = this;
+    if (!tuner) return;
+    tuner.observe(now, taken, missing, slots.length);
+    if (slots.length + this.joining.size < tuner.needed) this.grow();
+    else if (slots.length > tuner.needed) {
+      const last = slots[slots.length - 1];
+      if (last.busy === 0 && last.asked === 0) slots.pop()!.worker.terminate();
+    }
+  }
+
+  /** How many workers get tiles at the moment. */
+  get size(): number {
+    return Math.min(this.slots.length, this.tuner?.count ?? Infinity);
+  }
+
+  get capacity(): number {
+    let n = 0;
+    for (const s of this.slots.slice(0, this.size)) n += Math.max(0, TileWorkerPool.DEPTH - s.busy);
+    return n;
+  }
+
+  private leastBusy(): Slot {
+    return this.slots.slice(0, this.size).reduce((a, b) => (b.busy < a.busy ? b : a));
+  }
+
+  requestTile(key: TileKey, options: TileOptions, done: (t: TileData, ms: number) => void): void {
+    const slot = this.leastBusy();
+    const id = this.nextId++;
+    slot.busy++;
+    this.tiles.set(id, { slot, done });
+    const req: TileRequest = { type: 'tile', id, key, options };
+    slot.worker.postMessage(req);
+  }
+
+  probe(dir: Vec3, spacing: number): Promise<ProbeResult> {
+    return new Promise((done) => {
+      const slot = this.leastBusy();
+      const id = this.nextId++;
+      slot.asked++;
+      this.probes.set(id, { slot, done });
+      const req: TileRequest = { type: 'probe', id, dir, spacing };
+      slot.worker.postMessage(req);
+    });
+  }
+
+  dispose(): void {
+    for (const s of this.slots) s.worker.terminate();
+    for (const w of this.joining) w.terminate();
+    this.joining.clear();
+    this.tiles.clear();
+    this.probes.clear();
+  }
+}
