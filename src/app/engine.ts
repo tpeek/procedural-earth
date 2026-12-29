@@ -9,7 +9,7 @@ import { createNoiseTexture } from '../render/noiseTexture';
 import { PostProcess } from '../render/postprocess';
 import { clearRetired } from '../render/retire';
 import { TreeArt } from '../render/trees/forest';
-import type { ViewPoint } from '../terrain/quadtree';
+import type { TileNode, ViewPoint } from '../terrain/quadtree';
 import { generateAtlas } from '../workers/worldService';
 import type { Progress } from '../world/atlas/buildAtlas';
 import { EARTHLIKE, makeWorld } from '../world/config';
@@ -22,6 +22,8 @@ const FAR = 2.5e8;
 
 /** Mean scene luminance that needs no correction: temperate land in mid-morning. */
 const KEY_LIGHT = 0.3;
+/** Trees this close throw shadows even when they are out of view themselves, in metres. */
+const TREES_AROUND = 500;
 /** Scene light below which most of the view must lie in the shade: even the open sea has more. */
 const SHADE_LIGHT = 0.1;
 
@@ -50,6 +52,7 @@ export class Engine {
   private generation = 0;
   private running = false;
   private meterGain = 1;
+  private readonly around: TileNode[] = [];
   private cloudFade = 1;
 
   constructor(readonly canvas: HTMLCanvasElement, quality: QualityLevel) {
@@ -228,8 +231,12 @@ export class Engine {
 
     const view = this.viewPoint(eye, look, up, right, nav.lens.tanHalfFov, aspect);
     world.terrain.update(view, look, dt, this.prefetchView(nav, aspect));
-    world.forest.update(world.terrain.wooded, eye, view.splitFactor, dt);
-    world.shadows.update(eye, world.terrain.heightAt(upDir), sun, world.terrain.roots, world.terrain.changes, dt);
+    world.terrain.treesNear(eye, TREES_AROUND, this.around);
+    world.forest.update(world.terrain.wooded, this.around, eye, view.splitFactor, dt);
+    const ground = world.terrain.heightAt(upDir);
+    const { drawn } = world.shadows;
+    world.shadows.update(eye, ground, sun, world.terrain.roots, world.terrain.changes, dt);
+    world.treeShadows.update(eye, ground, sun, world.forest.casters, world.forest.changes, world.shadows.drawn > drawn, dt);
 
     this.renderer.setRenderTarget(this.post.target);
     this.renderer.render(world.scene, cam);

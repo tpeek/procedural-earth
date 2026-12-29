@@ -8,7 +8,7 @@ import { createTerrainMaterial } from '../render/terrainMaterial';
 import type { TileOptions } from '../world/tileBuilder';
 import type { TileWorkerPool } from '../workers/worldService';
 import { TREE_LEVEL } from '../world/trees';
-import { morphRange, select, TileNode, USE, type ViewPoint } from './quadtree';
+import { morphRange, select, TileNode, tileDistance, USE, type ViewPoint } from './quadtree';
 import { TileCache } from './tileCache';
 import { SharedTileGeometry, TileSlot } from './tileSlot';
 
@@ -194,6 +194,17 @@ export class TerrainRenderer {
       u.uDetailFine.value.set(mod(c[0], FINE_PERIOD), mod(c[1], FINE_PERIOD), mod(c[2], FINE_PERIOD));
       this.material.uniformsNeedUpdate = true;
     };
+  }
+
+  /** Loaded tiles that carry trees within a distance of the eye, in view or not. */
+  treesNear(eye: Vec3, within: number, out: TileNode[]): void {
+    out.length = 0;
+    const visit = (n: TileNode): void => {
+      if (!n.slot || tileDistance(n, eye) > within) return;
+      if (n.key.level < TREE_LEVEL) n.children?.forEach(visit);
+      else if (n.data?.trees) out.push(n);
+    };
+    this.roots.forEach(visit);
   }
 
   /** Empties a tile. Its slot is kept for the next one to arrive. */

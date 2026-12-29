@@ -9,6 +9,16 @@ import { DAYLIGHT_GLSL } from '../light';
 import { SHADOW_GLSL } from '../shadows';
 import { PITCH, SIDES, TIERS } from './portraits';
 import { REACH } from './treeModels';
+import { LEAF_LIGHT_GLSL, TREE_SHADOW_GLSL } from './treeShade';
+
+/** Trees shrink over the last twelfth of those shown. This much more makes up for it, so that close
+ *  by, where all are shown, the last ones have their full size too. */
+const FULL = 1.09;
+
+/** Number of a grove's trees to draw at a distance, those about to vanish included. */
+export function drawn(total: number, distance: number, far: number): number {
+  return Math.min(total, Math.ceil(total * (FULL * share(distance, far) + 0.01)));
+}
 
 /** Share of a grove's trees shown at a distance, for trees that end at `far`. */
 export function share(distance: number, far: number): number {
@@ -18,6 +28,45 @@ export function share(distance: number, far: number): number {
   };
   return (1 - 0.7 * t(0.08, 0.55)) * (1 - t(0.6, 1));
 }
+
+/** What the pictures of trees and their shadows have in common. */
+export const TREE_GLSL = /* glsl */ `
+/** Foot of the tree and its height; tint, then kind and turn. */
+in vec4 aPlace;
+in vec4 aLook;
+const float REACH[${KINDS}] = float[](${REACH.map((r) => r.toFixed(3)).join(', ')});
+const float PITCH = ${((PITCH * Math.PI) / 180).toFixed(5)};
+float kindOf() { return floor(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001); }
+float turnOf() { return fract(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001) * 6.2831853; }
+/** The tree's own axes: east, turned. */
+void axes(vec3 up, float turn, out vec3 X, out vec3 Z) {
+  vec3 east = normalize(cross(vec3(0.0, 1.0, 0.0), up));
+  vec3 north = cross(up, east);
+  X = east * cos(turn) + north * sin(turn);
+  Z = cross(X, up);
+}
+/** Size of a tree at a share d of the distance where the last ones go. They shrink away one after
+ *  another; shown is the share of them that is left. */
+float grownSize(float d, float count, out float shown) {
+  shown = (1.0 - 0.7 * smoothstep(0.08, 0.55, d)) * (1.0 - smoothstep(0.6, 1.0, d));
+  return clamp((shown * ${FULL.toFixed(2)} - float(gl_InstanceID) / count) * 12.0 + 0.04, 0.0, 1.0);
+}
+/** The picture taken from nearest to direction to: where this corner is in the texture, and the
+ *  axes the picture lies on. */
+vec2 picture(vec3 to, vec3 up, vec3 X, vec3 Z, out vec3 right, out vec3 above, out float tier) {
+  // Trees change to the next picture one by one as the view moves, never all at once.
+  float r1 = fract(float(gl_InstanceID) * 0.618034) - 0.5;
+  float r2 = fract(float(gl_InstanceID) * 0.754878) - 0.5;
+  float rise = dot(to, up);
+  float side = mod(floor(atan(dot(to, Z), dot(to, X)) / 6.2831853 * ${SIDES.toFixed(1)} + 0.5 + 0.8 * r1), ${SIDES.toFixed(1)});
+  tier = clamp(floor(asin(clamp(rise, 0.0, 1.0)) / PITCH + 0.5 + 0.3 * r2), 0.0, ${(TIERS - 1).toFixed(1)});
+  vec3 level = to - up * rise;
+  level = dot(level, level) > 1e-6 ? normalize(level) : X;
+  right = cross(up, level);
+  above = cross(to, right);
+  return (vec2(side, kindOf() * ${TIERS.toFixed(1)} + tier) + 0.5 + position.xy * 0.5) / vec2(${SIDES.toFixed(1)}, ${(KINDS * TIERS).toFixed(1)});
+}
+`;
 
 const SHARED = /* glsl */ `
 precision highp sampler3D;
@@ -29,10 +78,7 @@ uniform vec2 uNear;
 #endif
 `;
 
-const VERTEX_SHARED = ATMOSPHERE_GLSL + SHARED + SHADOW_GLSL + /* glsl */ `
-/** Foot of the tree and its height; tint, then kind and turn. */
-in vec4 aPlace;
-in vec4 aLook;
+const VERTEX_SHARED = ATMOSPHERE_GLSL + SHARED + SHADOW_GLSL + TREE_SHADOW_GLSL + TREE_GLSL + /* glsl */ `
 flat out vec3 vTint;
 flat out vec3 vSun;
 flat out vec3 vSky;
@@ -41,6 +87,8 @@ flat out vec4 vAir;
 flat out vec3 vClear;
 /** How far the tree has turned into plain ground, 0..1. */
 flat out float vPlain;
+/** Share of the sun that other trees leave to the leaves, and to the trunk. */
+out vec2 vLit;
 out vec3 vRel;
 #ifdef DEEP
 out float vFragDepth;
@@ -57,13 +105,6 @@ void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
   vAir.a = portrait;
   vPlain = 0.0;
 }
-/** The tree's own axes: east, turned. */
-void axes(vec3 up, float turn, out vec3 X, out vec3 Z) {
-  vec3 east = normalize(cross(vec3(0.0, 1.0, 0.0), up));
-  vec3 north = cross(up, east);
-  X = east * cos(turn) + north * sin(turn);
-  Z = cross(X, up);
-}
 void project(vec3 rel) {
   vRel = rel;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.0);
@@ -78,11 +119,9 @@ float handover(float dist) {
   float at = mix(uNear.x, uNear.y - 3.0, fract(aPlace.w * 7.31));
   return smoothstep(at, at + 3.0, dist);
 }
-float kindOf() { return floor(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001); }
-float turnOf() { return fract(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001) * 6.2831853; }
 `;
 
-const FRAGMENT_SHARED = ATMOSPHERE_GLSL + SHARED + /* glsl */ `
+const FRAGMENT_SHARED = ATMOSPHERE_GLSL + SHARED + LEAF_LIGHT_GLSL + /* glsl */ `
 #ifdef DEEP
 uniform float uLogFC;
 in float vFragDepth;
@@ -94,6 +133,7 @@ flat in vec3 vUp;
 flat in vec4 vAir;
 flat in vec3 vClear;
 flat in float vPlain;
+in vec2 vLit;
 in vec3 vRel;
 out vec4 outColor;
 float dither() { return fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))); }
@@ -123,7 +163,9 @@ void shade(vec3 look, vec3 n) {
   float against = pow(max(0.0, dot(normalize(vRel), uSunDir)), 4.0);
   float through = (1.0 - bark) * open * (0.1 * max(0.0, -nl) + 0.4 * against);
   vec3 sky = (vSky * 1.4 + moonlight()) * (0.4 + 0.6 * (0.5 + 0.5 * dot(n, vUp))) * mix(0.3, 1.0, open);
-  vec3 color = albedo / PI * (vSun * (direct + through) * smoothstep(-0.02, 0.05, muS + 0.03) + sky);
+  float lit = mix(vLit.x, vLit.y, bark);
+  sky += vSun * (1.0 - lit) * LEAF_LIGHT;
+  vec3 color = albedo / PI * (vSun * lit * (direct + through) * smoothstep(-0.02, 0.05, muS + 0.03) + sky);
   // The last trees take on the look of the ground's own forest, so that the wood has no edge.
   vec3 plain = vTint * (0.8 + 0.3 * look.r) / PI * (vSun * max(0.0, muS) + vSky * 1.4 + moonlight());
   color = mix(color, plain, vPlain);
@@ -153,6 +195,7 @@ void main() {
   // Leaves right in front of the lens would only be in the way: they draw in.
   vec3 at = position + aInward;
   at = foot + (X * at.x + uCamUp * at.y + Z * at.z) * aPlace.w;
+  vLit = vec2(treeShareOn(at, foot + uCamUp * 0.5 * aPlace.w, aPlace.w, uv.x < 0.0, 0.0, false));
   vec3 reach = -(X * aInward.x + uCamUp * aInward.y + Z * aInward.z) * aPlace.w;
   project(at + reach * smoothstep(1.2, 5.0, length(at)));
 }`;
@@ -191,41 +234,34 @@ uniform float uGrown;
 out vec2 vCell;
 flat out vec3 vX;
 flat out vec3 vZ;
-const float REACH[${KINDS}] = float[](${REACH.map((r) => r.toFixed(3)).join(', ')});
 void main() {
   vec3 foot = aPlace.xyz + modelMatrix[3].xyz;
   float dist = length(foot);
   float d = dist / uFar;
-  float share = (1.0 - 0.7 * smoothstep(0.08, 0.55, d)) * (1.0 - smoothstep(0.6, 1.0, d));
-  // Trees that go shrink away one after another; the rest fill out a little to make up for them.
-  float size = clamp((share - float(gl_InstanceID) / uCount) * 12.0 + 0.04, 0.0, 1.0) * uGrown;
+  // Trees that go shrink away; the rest fill out a little to make up for them.
+  float share;
+  float size = grownSize(d, uCount, share) * uGrown;
   float portrait = handover(dist);
   if (size <= 0.0 || portrait <= 0.0) {
     gl_Position = vec4(0.0, 0.0, 0.0, -1.0);
     return;
   }
-  float kind = kindOf();
   float height = aPlace.w * size;
-  float radius = REACH[int(kind)] * height * min(1.5, inversesqrt(max(share, 0.3)));
+  float radius = REACH[int(kindOf())] * height * min(1.5, inversesqrt(max(share, 0.3)));
   vec3 center = foot + uUp * height * 0.5;
   vec3 X, Z;
   axes(uUp, turnOf(), X, Z);
   vec3 to = -normalize(center);
-  float rise = dot(to, uUp);
-  // Trees change to the next picture one by one as the view moves, never all at once.
-  float r1 = fract(float(gl_InstanceID) * 0.618034) - 0.5;
-  float r2 = fract(float(gl_InstanceID) * 0.754878) - 0.5;
-  float side = mod(floor(atan(dot(to, Z), dot(to, X)) / 6.2831853 * ${SIDES.toFixed(1)} + 0.5 + 0.8 * r1), ${SIDES.toFixed(1)});
-  float tier = clamp(floor(asin(clamp(rise, 0.0, 1.0)) * ${(180 / Math.PI / PITCH).toFixed(5)} + 0.5 + 0.3 * r2), 0.0, ${(TIERS - 1).toFixed(1)});
-  vec3 level = to - uUp * rise;
-  level = dot(level, level) > 1e-6 ? normalize(level) : X;
-  vec3 right = cross(uUp, level);
-  vec3 above = cross(to, right);
-  vCell = (vec2(side, kind * ${TIERS.toFixed(1)} + tier) + 0.5 + position.xy * 0.5) / vec2(${SIDES.toFixed(1)}, ${(KINDS * TIERS).toFixed(1)});
+  vec3 right, above;
+  float tier;
+  vCell = picture(to, uUp, X, Z, right, above, tier);
   vX = X;
   vZ = Z;
   lightTree(foot, uUp, uAltKm, portrait);
   vPlain = 0.85 * smoothstep(0.3, 0.85, d);
+  // At four places inside the crown; the corners of the picture lie outside it.
+  vLit.x = treeShareOn(center + (right * position.x * 0.45 + above * position.y * 0.55) * radius, center, height, false, dist * 0.001, dist < 400.0);
+  vLit.y = treeShareOn(foot + uUp * 0.15 * height, center, height, true, dist * 0.001, false);
   // Stand the picture before the crown, not through its middle, or slopes would cut it off.
   float pull = min(0.5 * dist, radius * 0.7);
   project((center + (right * position.x + above * position.y) * radius) * (1.0 - pull / dist));

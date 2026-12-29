@@ -7,7 +7,7 @@ import { KINDS, MAX_TREES, TURNS, type Trees } from '../../world/trees';
 import type { Globals } from '../globals';
 import { retire } from '../retire';
 import { takePortraits } from './portraits';
-import { createTreeMaterials, share, type TreeTextures } from './treeMaterial';
+import { createTreeMaterials, drawn, type TreeTextures } from './treeMaterial';
 import { growTrees } from './treeModels';
 import { createTwigTexture } from './twigTexture';
 
@@ -18,6 +18,8 @@ export interface TreeSettings {
   near: number;
   /** Pixels per side of a portrait. */
   portrait: number;
+  /** Texels along a side of each of their shadow maps. */
+  shade: number;
 }
 
 /** Models and pictures of the trees. They do not depend on the planet and outlive it. */
@@ -89,10 +91,26 @@ class Grove extends Stand {
   grown = 0;
 }
 
+/** A grove as its shadows need it. */
+export interface Caster {
+  geometry: THREE.InstancedBufferGeometry;
+  center: Vec3;
+  up: Vec3;
+  radius: number;
+  /** Trees of the grove, whether drawn or not, and the distance at which the last ones go. */
+  total: number;
+  far: number;
+  grown: number;
+}
+
 export class Forest {
   readonly group = new THREE.Group();
   /** Portraits and models drawn in the last frame. */
   readonly stats = { groves: 0, portraits: 0, models: 0 };
+  /** Groves in view, and those close by outside it, whose shadows may fall into it. */
+  readonly casters: Caster[] = [];
+  /** Grows whenever a caster comes, goes or grows. */
+  changes = 0;
   private readonly materials: ReturnType<typeof createTreeMaterials>;
   private readonly quad = new THREE.PlaneGeometry(2, 2);
   private readonly groves = new Map<TileNode, Grove>();
@@ -119,27 +137,36 @@ export class Forest {
     return splitFactor * node.size * 2 * 0.95 * this.settings.reach;
   }
 
-  /** @param nodes tiles that carry trees and are part of the picture */
-  update(nodes: Iterable<TileNode>, eye: Vec3, splitFactor: number, dt: number): void {
+  /** @param nodes tiles that carry trees and are part of the picture
+   *  @param around tiles with trees close by, in the picture or not */
+  update(nodes: ReadonlySet<TileNode>, around: readonly TileNode[], eye: Vec3, splitFactor: number, dt: number): void {
     this.frame++;
     this.filled.fill(0);
     this.stats.groves = this.stats.portraits = 0;
-    for (const node of nodes) {
+    this.casters.length = 0;
+    for (const node of [...nodes, ...around.filter((n) => !nodes.has(n))]) {
       const trees = node.data?.trees;
       if (!trees) continue;
       const far = this.reach(node, splitFactor);
       const distance = tileDistance(node, eye);
       const total = trees.place.length / 4;
-      const shown = Math.min(total, Math.ceil(total * (share(distance, far) + 0.01)));
+      const shown = drawn(total, distance, far);
       if (distance >= far || !shown) continue;
       const grove = this.groveFor(node, trees);
+      if (grove.grown < 1 || grove.lastUsed !== this.frame - 1) this.changes++;
       grove.lastUsed = this.frame;
       grove.grown = Math.min(1, grove.grown + dt / GROW_SECONDS);
+      const { geometry } = grove.mesh;
+      geometry.instanceCount = shown;
+      this.casters.push({ geometry, center: node.center, up: node.dir, radius: node.boundRadius, total, far, grown: grove.grown });
+      grove.mesh.visible = nodes.has(node);
+      if (!grove.mesh.visible) continue;
       this.show(grove, node, eye, far, total, shown);
       if (distance < this.settings.near) this.gather(trees, node.center, eye);
     }
     for (const [node, grove] of this.groves) {
       if (grove.lastUsed === this.frame) continue;
+      if (grove.lastUsed === this.frame - 1) this.changes++;
       grove.mesh.visible = false;
       if (grove.lastUsed > this.frame - KEEP && node.data?.trees === grove.trees) continue;
       this.groves.delete(node);
@@ -180,8 +207,6 @@ export class Forest {
   private show(grove: Grove, node: TileNode, eye: Vec3, far: number, total: number, shown: number): void {
     const { mesh } = grove;
     const c = node.center;
-    mesh.visible = true;
-    mesh.geometry.instanceCount = shown;
     mesh.matrixWorld.makeTranslation(c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]);
     const u = this.materials.grove;
     const altKm = Math.max(0, (node.data!.minHeight + node.data!.maxHeight) / 2000);

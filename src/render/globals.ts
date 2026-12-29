@@ -1,6 +1,7 @@
 /** Uniforms shared by reference across every material. Update once per frame. */
 import * as THREE from 'three';
 import { MAX_SHADOW_MAPS } from '../terrain/shadowFrames';
+import { SQUARES } from './trees/treeFrames';
 
 export interface Globals {
   [key: string]: THREE.IUniform;
@@ -36,11 +37,20 @@ export interface Globals {
   uShadeX: THREE.IUniform<THREE.Vector4[]>;
   uShadeY: THREE.IUniform<THREE.Vector4[]>;
   uShadeInfo: THREE.IUniform<THREE.Vector4[]>;
+  /** Shadows of trees; see `treeShadows.ts`. */
+  uTreeShade: THREE.IUniform<THREE.Texture | null>;
+  uTreeMaps: THREE.IUniform<number>;
+  uTreeFinest: THREE.IUniform<number>;
+  uTreeX: THREE.IUniform<THREE.Vector4[]>;
+  uTreeY: THREE.IUniform<THREE.Vector4[]>;
+  uTreeZ: THREE.IUniform<THREE.Vector4[]>;
+  uTreeInfo: THREE.IUniform<THREE.Vector3[]>;
+  uTreeFoot: THREE.IUniform<THREE.Vector3[]>;
 }
 
 export function createGlobals(radius: number): Globals {
   const rg = radius / 1000;
-  const perMap = () => ({ value: Array.from({ length: MAX_SHADOW_MAPS }, () => new THREE.Vector4()) });
+  const perMap = (n = MAX_SHADOW_MAPS) => ({ value: Array.from({ length: n }, () => new THREE.Vector4()) });
   return {
     uRg: { value: rg },
     uRt: { value: rg + 100 },
@@ -66,5 +76,13 @@ export function createGlobals(radius: number): Globals {
     uShadeX: perMap(),
     uShadeY: perMap(),
     uShadeInfo: perMap(),
+    uTreeShade: { value: null },
+    uTreeMaps: { value: 0 },
+    uTreeFinest: { value: 1 },
+    uTreeX: perMap(SQUARES),
+    uTreeY: perMap(SQUARES),
+    uTreeZ: perMap(SQUARES),
+    uTreeInfo: { value: Array.from({ length: SQUARES }, () => new THREE.Vector3()) },
+    uTreeFoot: { value: Array.from({ length: SQUARES }, () => new THREE.Vector3()) },
   };
 }

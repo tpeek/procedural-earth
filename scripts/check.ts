@@ -370,6 +370,100 @@ if (mode === 'shadows') {
     check(`the shadows of ${name} are where the ground hides the sun`, r.wrong < 0.02 * (r.dark + r.lit) && r.dark + r.lit > 1000, `${r.dark} spots in shadow, ${r.lit} in sunlight, ${r.wrong} wrong`);
     if (process.env.EARTH_DETAIL) console.log(r.worst.slice(0, 1500));
   }
+  // The same for trees. A ray through the heart of a crown must be dark, one that misses all of
+  // them must not.
+  for (const [name, lat, lon, local] of [
+    ['acacias early', 12.60012, 103.60171, 7.2], ['oaks in the afternoon', 35.29468, -82.83386, 15.5], ['oaks at noon', 35.29468, -82.83386, 12], ['a wooded slope', 20.60215, -109.18271, 9],
+  ] as const) {
+    await goTo(page, { seed: 'meridian', lat, lon, range: 60, tilt: 10, heading: 20, local }, 60_000);
+    const r = await page.evaluate(() => {
+      const e = window.__earth!.engine;
+      const w = e.world!;
+      const gl = e.renderer.getContext() as WebGL2RenderingContext;
+      const s = w.treeShadows as unknown as {
+        maps: ({ frame: { half: number; origin: number[]; x: number[]; y: number[]; sun: number[]; middle: number[] } } | null)[];
+        target: Parameters<typeof e.renderer.setRenderTarget>[0]; texels: number;
+      };
+      const n = s.texels;
+      const f = s.maps[0]!.frame;
+      const px = new Float32Array(n * n * 4);
+      e.renderer.setRenderTarget(s.target, 0);
+      gl.readPixels(0, 0, n, n, gl.RGBA, gl.FLOAT, px);
+      e.renderer.setRenderTarget(null);
+      // Half axes of each kind's crown and the height of its middle, as shares of the tree's height.
+      const crowns = [[0.2, 0.2, 0.58], [0.05, 0.25, 0.5], [0.2, 0.12, 0.76], [0.4, 0.09, 0.7], [0.06, 0.04, 0.75]];
+      const trees: { foot: number[]; h: number; kind: number }[] = [];
+      for (const c of w.forest.casters) {
+        const at = c.geometry.getAttribute('aPlace').array;
+        const look = c.geometry.getAttribute('aLook').array;
+        for (let i = 0; i < c.geometry.instanceCount!; i++) {
+          const p = [0, 1, 2].map((k) => at[i * 4 + k] + c.center[k] - f.origin[k]);
+          if (Math.hypot(...p) < 400) trees.push({ foot: p, h: at[i * 4 + 3], kind: Math.floor(look[i * 4 + 3] / 32) });
+        }
+      }
+      const up = f.origin.map((x) => x / Math.hypot(...f.origin));
+      const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const close = trees.filter((t) => Math.hypot(...t.foot) < 45);
+      const out = { dark: 0, lit: 0, missing: 0, extra: 0 };
+      let seed = 1;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      for (let k = 0; k < 6000; k++) {
+        // A place on the ground near the middle of the map.
+        const a = random() * 6.2832;
+        const d = Math.sqrt(random()) * 45;
+        const rise = dot(f.sun, up);
+        let p = f.origin.map((_, c) => f.x[c] * d * Math.cos(a) + (f.sun[c] - up[c] * rise) * d * Math.sin(a));
+        if (k % 3 === 0) {
+          // Trees can be few: aim at the shadow of one of them.
+          const t = close[Math.floor(random() * close.length)];
+          const long = (crowns[t.kind][2] * t.h) / rise;
+          p = t.foot.map((x, c) => x + up[c] * crowns[t.kind][2] * t.h - f.sun[c] * long + f.x[c] * (random() - 0.5) * 0.5 * t.h);
+        }
+        const world = p.map((x, c) => x + f.origin[c]);
+        const lift = w.radius + w.terrain.heightAt(world as [number, number, number]) - Math.hypot(...world);
+        const g = p.map((x, c) => x + up[c] * lift);
+        // How close the ray passes to the middle of any crown, in half axes, and to any tree.
+        let heart = Infinity;
+        let height = 0;
+        let clear = Infinity;
+        for (const t of trees) {
+          const [wide, tall, middle] = crowns[t.kind];
+          const to = t.foot.map((x, c) => x + up[c] * t.h * middle - g[c]);
+          const along = dot(to, f.sun);
+          const all = t.foot.map((x, c) => x + up[c] * t.h * 0.5 - g[c]);
+          const near = dot(all, f.sun);
+          clear = Math.min(clear, Math.hypot(...all.map((x, c) => x - f.sun[c] * near)) / t.h);
+          if (along < 0.3 * t.h) continue;
+          const off = to.map((x, c) => x - f.sun[c] * along);
+          const v = dot(off, up);
+          const inside = Math.hypot(Math.hypot(...off.map((x, c) => x - up[c] * v)) / wide, v / tall) / t.h;
+          if (inside < heart) {
+            heart = inside;
+            height = t.h;
+          }
+        }
+        const i = Math.floor(((dot(g, f.x) - f.middle[0]) / f.half * 0.5 + 0.5) * n);
+        const j = Math.floor(((dot(g, f.y) - f.middle[1]) / f.half * 0.5 + 0.5) * n);
+        if (i < 0 || j < 0 || i >= n || j >= n) continue;
+        const cover = px[(j * n + i) * 4];
+        if (heart < 0.8) {
+          out.dark++;
+          // The sun shines between the twigs of a thin crown, but never far from a shadow.
+          const gap = Math.ceil((0.07 * height * n) / (2 * f.half));
+          let shade = cover;
+          for (let v = Math.max(0, j - gap); v <= Math.min(n - 1, j + gap); v++) {
+            for (let u = Math.max(0, i - gap); u <= Math.min(n - 1, i + gap); u++) shade = Math.max(shade, px[(v * n + u) * 4]);
+          }
+          if (shade < 0.5) out.missing++;
+        } else if (clear > 0.95) {
+          out.lit++;
+          if (cover > 0.1) out.extra++;
+        }
+      }
+      return out;
+    });
+    check(`the shadows of ${name} are where their crowns hide the sun`, r.missing < 0.06 * r.dark && r.extra < 0.01 * r.lit && r.dark > 200, `${r.dark} spots in shadow, ${r.missing} of them wrongly lit; ${r.lit} in sunlight, ${r.extra} of them wrongly dark`);
+  }
 }
 
 if (mode === 'touch') {

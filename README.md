@@ -173,6 +173,14 @@ Some decisions worth knowing before changing things:
   anew when the sun or the camera has moved or better tiles have come, one per frame at most;
   in between, the shader moves the shadows on with the sun. `shadowFrames.ts` decides where maps
   lie and which tiles go into them. It has no graphics in it and is tested on its own.
+- **Trees throw shadows with their portraits.** Seen from the sun, a tree is one of the pictures it has
+  anyway, so a map of thousands costs two triangles each. `treeShadows.ts` keeps four nested squares, 64 m
+  to 4 km to each side, that look along the sun's rays, and uses three at a time. For every spot they hold
+  how densely trees cover it and how far up the ray the topmost stands. `treeShade.ts` looks that up for the
+  ground, the water and the trees themselves, whose crowns and trunks lie in the shade of others.
+  Three things kept shadows from flickering: pictures fade into each other as the sun moves, the
+  edge of a square follows the camera and not the last drawing, and on crowns shade sets in over half
+  a tree's height. `treeFrames.ts` decides where the squares lie and when one is out of date.
 - **Rivers and destinations live in warped space.** Atlas positions are not ground positions;
   use `Terrain.unwarp()` to convert.
 - **Changing generation changes every world.** Bump `GENERATOR_VERSION` in
@@ -187,11 +195,11 @@ Some decisions worth knowing before changing things:
 ## Tests and tools
 
 ```bash
-npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, lakes and salt flats, mipmaps, loading order, worker pool, deleting shaders, navigation, links
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, shadows, lakes and salt flats, mipmaps, loading order, worker pool, deleting shaders, navigation, links
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
-npm run check -- shadows       # shadow maps against rays followed to the sun through the terrain
+npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees
 npm run check -- soak          # accelerated discovery; watches memory and clearance
 npm run check -- touch         # real multi-touch events on a phone-sized page (Chrome only)
 npm run same-world             # is it the same planet in three browsers, in WebAssembly and in TypeScript?
@@ -312,13 +320,18 @@ nothing from orbit (Chrome, High, 1280 × 800, on battery in Low Power Mode, swi
 turns within one page). Drawing one map takes about 1 ms. With the clock at its usual speed that
 happens up to 30 times a second, and the frame rate was the same with and without.
 
+Shadows of trees cost another 0.5 ms in a savanna and 1.0 ms above dense forest, and 1.6 ms there on
+Ultra. That was switched on and off in turns too, but on mains power; Low Power Mode has not been
+measured. Drawing one map takes 0.1 to 0.8 ms, up to ten times a second in a still view.
+
 ## Current limitations
 
 - **Trees are the only plants.** No shrubs, grass or rocks as objects, so open ground is still flat
   at eye level. Every tree of a kind has the same shape, turned and scaled. They do not move in wind.
-- **Trees cast no shadows** on the ground, so lone ones seem to float a little. The floor of a
-  forest is darkened with a pattern. Mountains do cast shadows, on land, water and trees, but not
-  on clouds or haze.
+- **Shadows of trees** are the outlines of pictures from eight sides and four heights, so up close they
+  do not match every branch. During a fast descent they follow new trees with a delay of up to a tenth
+  of a second. They fade out with the trees, on High between about 1 and 2.5 km, where a pattern
+  darkens the floor of a forest instead. Neither trees nor mountains throw shadows on clouds or haze.
 - **Clouds are two thin decks**, convincing from above and plain from below. Passing through
   one is a fade, not a volume. There is no rain or ground fog.
 - **Rivers** run in real valleys, but long reaches are straight and equally wide. No waterfalls or

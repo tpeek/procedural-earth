@@ -7,6 +7,7 @@ import type { Globals } from './globals';
 import { DAYLIGHT_GLSL } from './light';
 import { NOISE_CELLS, NOISE_SIZE } from './noiseTexture';
 import { SHADOW_GLSL } from './shadows';
+import { TREE_SHADOW_GLSL } from './trees/treeShade';
 
 const VERTEX = ATMOSPHERE_GLSL + /* glsl */ `
 uniform int uAirSteps;
@@ -48,7 +49,7 @@ precision highp sampler3D;
 uniform sampler3D uNoise;
 uniform float uPixelAngle;
 uniform float uTime;
-${CLOUD_GLSL}${DAYLIGHT_GLSL}${SHADOW_GLSL}
+${CLOUD_GLSL}${DAYLIGHT_GLSL}${SHADOW_GLSL}${TREE_SHADOW_GLSL}
 uniform sampler2D uColor, uData, uColorP, uDataP;
 uniform vec2 uQuadrant;
 uniform vec2 uTexMap;
@@ -165,6 +166,9 @@ void main() {
   vec3 sun, sky;
   daylight(up, altKm, muS, px, sun, sky);
   sun *= sunShare(vRel, 0.0, px);
+  vec2 trees = treeShare(vRel, px, 0.0);
+  vec3 throughLeaves = sun * (1.0 - trees.x) * LEAF_LIGHT;
+  sun *= trees.x;
   vec3 moon = moonlight();
 
   vec3 color = vec3(0.0);
@@ -187,9 +191,13 @@ void main() {
     if (wood > 0.0) {
       // Fallen leaves and needles, with sun only where the crowns let it through.
       albedo = mix(albedo, albedo * 0.4 + vec3(0.042, 0.03, 0.017), wood);
-      float gap = px < 1.0 ? smoothstep(0.15, 0.75, detail(9.0).x + 0.6 * detail(2.6).x) : 0.25;
-      sunIn *= mix(1.0, 0.06 + 0.8 * gap, wood);
-      skyIn *= mix(1.0, 0.55, wood);
+      trees.y *= shadowLeft(dist / uWooded);
+      if (trees.y < 1.0) {
+        // Where no map of their shadows reaches, or they fade out, a pattern stands in for them.
+        float gap = px < 1.0 ? smoothstep(0.15, 0.75, detail(9.0).x + 0.6 * detail(2.6).x) : 0.25;
+        sunIn *= mix(1.0, 0.06 + 0.8 * gap, wood * (1.0 - trees.y));
+      }
+      skyIn = (skyIn + throughLeaves * wood) * mix(1.0, 0.55, wood);
     }
     // Close up, plants vary between green and straw, and soil between dry and damp.
     float near = (1.0 - smoothstep(0.04, 0.35, px));

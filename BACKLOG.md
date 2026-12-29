@@ -68,38 +68,33 @@ Small: where a river bends, a dead straight cut can run across the side of its v
 
 ## P1: Phase 3 and 4, realism near the ground
 
-4. **Shadows of trees.** Mountains cast shadows (December 2026), trees do not, so lone ones seem to
-   float. The maps in `src/render/shadows.ts` are too coarse for trees: their finest texel is 2 m.
-   Probably one more map for the nearest few hundred metres, drawn from the sun's side with the
-   portraits of the trees. *Done when* a lone tree stands firmly at any time of day, and it costs
-   less than 1.5 ms.
-5. **Shrubs, grass and rocks.** Trees are done (December 2026). Undergrowth and boulders could
-   follow the same way: placed by `trees.ts`, on finer tiles. Also two or three shapes per kind of
-   tree, and wind. *Done when* open ground looks right from 2 m up at 60 fps.
-6. **Volumetric clouds** near and inside the cloud layer, driven by the existing weather map so
+4. **Shrubs, grass and rocks.** Trees and their shadows are done (December 2026). Undergrowth and
+   boulders could follow the same way: placed by `trees.ts`, on finer tiles. Also two or three shapes
+   per kind of tree, and wind. *Done when* open ground looks right from 2 m up at 60 fps.
+5. **Volumetric clouds** near and inside the cloud layer, driven by the existing weather map so
    that the view from orbit still matches. *Start:* `src/render/clouds.ts`.
-7. **River character.** Valley sides and river levels are done (December 2026). Left: bends on long
+6. **River character.** Valley sides and river levels are done (December 2026). Left: bends on long
    straight reaches, varying width, bars, braids, waterfalls at steep steps, proper deltas.
    *Start:* the river part of `land()` in `ground.ts`, with the same change in `shapeValleys` in
    `groundWasm.ts`.
-8. **Weather at ground level.** Valley fog, rain, snowfall, haze that follows humidity.
-9. **Water.** Shore breakers, swell from wind direction, reflections of nearby terrain.
-10. **Glaciers and volcanoes.** Flow bands, crevasses and moraines; lava fields and calderas.
+7. **Weather at ground level.** Valley fog, rain, snowfall, haze that follows humidity.
+8. **Water.** Shore breakers, swell from wind direction, reflections of nearby terrain.
+9. **Glaciers and volcanoes.** Flow bands, crevasses and moraines; lava fields and calderas.
 
 ## P2: Phase 5, discovery
 
-11. **Smarter discovery.** Choose light as well as place (sunrise on summits, low sun on
+10. **Smarter discovery.** Choose light as well as place (sunrise on summits, low sun on
     dunes) and follow rivers and coasts instead of hovering. *Start:* `src/nav/discovery.ts`.
-12. **Search and browse destinations** by kind, with names generated from the seed.
-13. **Moon and seasons.** Axial tilt over the year, moving snow line and sea ice.
-14. **Soundscape** by biome, height and wind; off by default.
+11. **Search and browse destinations** by kind, with names generated from the seed.
+12. **Moon and seasons.** Axial tilt over the year, moving snow line and sea ice.
+13. **Soundscape** by biome, height and wind; off by default.
 
 ## P3: Phase 6 and variants
 
-15. **World variants.** Expose `WorldPreset` in settings and links: ice age, ocean world,
+14. **World variants.** Expose `WorldPreset` in settings and links: ice age, ocean world,
     desert planet, larger or smaller. The parameters exist; each needs tuning and tests.
-16. **Civilization.** A third generation stage that reads the atlas: score sites by water, slope,
+15. **Civilization.** A third generation stage that reads the atlas: score sites by water, slope,
     climate and harbours; grow a settlement hierarchy; route roads by terrain cost; draw
     night lights from orbit first, then towns and fields as tile features. Keep it a separate
     module that `Terrain` consults, so an uninhabited world stays available.
-17. **WebGPU renderer** with compute-generated tiles, once support is broad enough.
+16. **WebGPU renderer** with compute-generated tiles, once support is broad enough.
