@@ -114,6 +114,8 @@ Some decisions worth knowing before changing things:
   worker keeps a 20 MB copy of the planet. The result is saved for the next visit and checked
   again after more tiles. A clear answer takes about 15 seconds of loading, a close one a minute
   or two. The settings panel shows the count in use; `?workers=4` fixes it.
+  A worker gets work only once it says it is ready, and one whose file fails to load is replaced,
+  so a lost download no longer keeps the page waiting. If none can start, the page says so.
 - **Precision.** The camera is always at the origin. Tiles store 32-bit offsets from a
   64-bit centre, and depth is a reversed float buffer (logarithmic where unsupported).
 - **No cracks or pops.** Shared edges are sampled at bit-identical points. Each tile also

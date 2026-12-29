@@ -5,11 +5,12 @@ Ordered by value for effort within each priority. Each item says where to start 
 `npm run check` modes and look at screenshots from orbit, 2,500 km, 40 km, 3 km and 30 m.
 A feature that renders is not finished until it looks right at all of them.
 
-## Before publishing
+## Since publishing
 
-- **Run the publishing workflow** (`.github/workflows/pages.yml`). Its steps were rehearsed in a clean
-  copy on a Mac (December 2026); on GitHub itself it has never run.
-- After the first run, open the site on a phone and paste its link into a chat to see the preview.
+The site is at https://tpeek.github.io/procedural-earth/ since December 2026.
+
+- **Open it on a real phone** and paste its link into a chat to see the preview. So far it has only
+  been checked on one Mac, in Chrome, Firefox and Safari's engine.
 
 ## P0: make the foundation solid
 

@@ -40,6 +40,8 @@ export function defaultWorkerCount(cores = navigator.hardwareConcurrency || 4): 
 
 /** Where the measured count is kept for the next visit. */
 const SAVED = 'workers';
+/** Waits before trying again when no worker could start, for example on a poor connection. */
+const RETRY_MS = [500, 1000, 2000, 4000, 8000];
 
 interface Slot {
   worker: Worker;
@@ -50,12 +52,20 @@ interface Slot {
 }
 
 /** A pool that finds its own size. Each worker holds one tile plus one queued, so it never
- *  idles between messages yet stale requests cannot pile up behind the camera. */
+ *  idles between messages yet stale requests cannot pile up behind the camera. A worker gets
+ *  no work until it says it is ready, because it may never be: its file can fail to load, and
+ *  a page left open can outlive that file when the site is updated. */
 export class TileWorkerPool {
   /** Workers that can be given work, oldest first. */
   private readonly slots: Slot[] = [];
-  /** Started later and not ready yet. */
+  /** Started and not ready yet. */
   private readonly joining = new Set<Worker>();
+  /** Questions that came before the first worker was ready. */
+  private early: (() => void)[] = [];
+  private retries = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Called when no worker could be started, even after several tries. */
+  onFail: () => void = () => {};
   private nextId = 1;
   private readonly tiles = new Map<number, { slot: Slot; done: (t: TileData, ms: number) => void }>();
   private readonly probes = new Map<number, { slot: Slot; done: (r: ProbeResult) => void }>();
@@ -75,16 +85,19 @@ export class TileWorkerPool {
     this.tuner = fixed >= 1 ? null
       : new PoolTuner(Math.min(8, Math.max(2, cores)), saved >= 1 ? saved : defaultWorkerCount(), saved >= 1, (n) => remember(SAVED, String(n)));
     const count = this.tuner?.best ?? fixed;
-    for (let i = 0; i < count; i++) this.slots.push(this.start());
+    for (let i = 0; i < count; i++) this.start();
   }
 
-  private start(): Slot {
+  private start(): void {
     const worker = new Worker(new URL('./tile.worker.ts', import.meta.url), { type: 'module' });
     const slot: Slot = { worker, busy: 0, asked: 0 };
     worker.onmessage = (e: MessageEvent<TileResponse>) => {
       const m = e.data;
       if (m.type === 'ready') {
-        if (this.joining.delete(worker)) this.slots.push(slot);
+        if (!this.joining.delete(worker)) return;
+        this.slots.push(slot);
+        this.retries = 0;
+        for (const ask of this.early.splice(0)) ask();
       } else if (m.type === 'tile') {
         const job = this.tiles.get(m.id);
         this.tiles.delete(m.id);
@@ -97,30 +110,32 @@ export class TileWorkerPool {
         probe?.done(m.result);
       }
     };
-    const req: TileRequest = { type: 'atlas', atlas: this.atlas, kernel: this.reference ? null : kernel };
-    worker.postMessage(req);
-    return slot;
-  }
-
-  /** Adds a worker. It gets no tiles until it says it is ready, because it may never be: a
-   *  page left open can outlive the file it needs when the site is updated. */
-  private grow(): void {
-    const { worker } = this.start();
-    this.joining.add(worker);
+    // One of the first workers is replaced by `observe` if it fails. One that was added to a
+    // running pool is not: the pool then stays with the workers it has.
+    const added = this.slots.length > 0;
     worker.onerror = () => {
       if (!this.joining.delete(worker)) return;
       worker.terminate();
-      this.tuner?.limit(this.slots.length);
+      if (added) this.tuner?.limit(this.slots.length + this.joining.size);
+      else if (this.slots.length + this.joining.size === 0) this.retry();
     };
+    this.joining.add(worker);
+    const req: TileRequest = { type: 'atlas', atlas: this.atlas, kernel: this.reference ? null : kernel };
+    worker.postMessage(req);
+  }
+
+  private retry(): void {
+    if (this.retries < RETRY_MS.length) this.retryTimer = setTimeout(() => this.start(), RETRY_MS[this.retries++]);
+    else this.onFail();
   }
 
   /** Call every frame with the tiles that reached the screen since the last call and the
    *  number the view still lacks, so that the pool can learn its best size. */
   observe(now: number, taken: number, missing: number): void {
     const { tuner, slots } = this;
-    if (!tuner) return;
+    if (!tuner || slots.length === 0) return;
     tuner.observe(now, taken, missing, slots.length);
-    if (slots.length + this.joining.size < tuner.needed) this.grow();
+    if (slots.length + this.joining.size < tuner.needed) this.start();
     else if (slots.length > tuner.needed) {
       const last = slots[slots.length - 1];
       if (last.busy === 0 && last.asked === 0) slots.pop()!.worker.terminate();
@@ -142,6 +157,7 @@ export class TileWorkerPool {
     return this.slots.slice(0, this.size).reduce((a, b) => (b.busy < a.busy ? b : a));
   }
 
+  /** Only while there is `capacity`. */
   requestTile(key: TileKey, options: TileOptions, done: (t: TileData, ms: number) => void): void {
     const slot = this.leastBusy();
     const id = this.nextId++;
@@ -153,19 +169,25 @@ export class TileWorkerPool {
 
   probe(dir: Vec3, spacing: number): Promise<ProbeResult> {
     return new Promise((done) => {
-      const slot = this.leastBusy();
-      const id = this.nextId++;
-      slot.asked++;
-      this.probes.set(id, { slot, done });
-      const req: TileRequest = { type: 'probe', id, dir, spacing };
-      slot.worker.postMessage(req);
+      const ask = () => {
+        const slot = this.leastBusy();
+        const id = this.nextId++;
+        slot.asked++;
+        this.probes.set(id, { slot, done });
+        const req: TileRequest = { type: 'probe', id, dir, spacing };
+        slot.worker.postMessage(req);
+      };
+      if (this.slots.length) ask();
+      else this.early.push(ask);
     });
   }
 
   dispose(): void {
     for (const s of this.slots) s.worker.terminate();
     for (const w of this.joining) w.terminate();
+    clearTimeout(this.retryTimer);
     this.joining.clear();
+    this.early = [];
     this.tiles.clear();
     this.probes.clear();
   }

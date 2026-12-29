@@ -273,6 +273,9 @@ describe('worker pool', () => {
     ready(): void {
       this.onmessage!({ data: { type: 'ready' } });
     }
+    fail(): void {
+      this.onerror!({});
+    }
     /** Finishes the oldest job. */
     work(): boolean {
       const i = this.sent.findIndex((m) => m.type !== 'atlas');
@@ -284,12 +287,15 @@ describe('worker pool', () => {
   }
   const store = new Map<string, string>();
   const key = { face: 0, level: 3, ix: 0, iy: 0 };
-  const open = (search = '', cores = 8) => {
+  const open = (search = '', cores = 8, first: (w: FakeWorker, i: number) => void = (w) => w.ready()) => {
     vi.stubGlobal('Worker', FakeWorker);
     vi.stubGlobal('location', { search });
     vi.stubGlobal('navigator', { hardwareConcurrency: cores });
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
-    return new TileWorkerPool({} as Atlas);
+    const before = FakeWorker.all.length;
+    const pool = new TileWorkerPool({} as Atlas);
+    FakeWorker.all.slice(before).forEach(first);
+    return pool;
   };
   const alive = () => FakeWorker.all.filter((w) => !w.ended);
 
@@ -379,10 +385,64 @@ describe('worker pool', () => {
 
   it('carries on with the workers it has when another cannot start', () => {
     const pool = open('', 4);
-    load(pool, (n) => 20 * n, () => asked > 8000, (w) => w.onerror!({}));
+    load(pool, (n) => 20 * n, () => asked > 8000, (w) => w.fail());
     expect(pool.size).toBe(2);
     expect(alive()).toHaveLength(2);
     expect(FakeWorker.all).toHaveLength(3);
+  });
+
+  it('gives no work to the first workers either before they are ready', async () => {
+    const pool = open('', 8, () => {});
+    expect(pool.capacity).toBe(0);
+    const answer = pool.probe([1, 0, 0], 5);
+    for (let i = 0; i < 50; i++) pool.observe(i * 17, 0, 40);
+    expect(FakeWorker.all).toHaveLength(6);
+    expect(FakeWorker.all.flatMap((w) => w.sent.map((m) => m.type))).toEqual(Array(6).fill('atlas'));
+    FakeWorker.all[3].ready();
+    expect(pool.capacity).toBe(TileWorkerPool.DEPTH);
+    FakeWorker.all[3].work();
+    await answer;
+  });
+
+  it('replaces one of the first workers when it cannot start, and loses no tile', () => {
+    const pool = open('', 8, (w, i) => (i === 2 ? w.fail() : w.ready()));
+    expect(pool.size).toBe(5);
+    load(pool, () => 60, () => asked > 3000);
+    expect(FakeWorker.all[2].sent.map((m) => m.type)).toEqual(['atlas']);
+    expect(FakeWorker.all.length).toBeGreaterThan(6);
+  });
+
+  it('tries again when no worker can start, and says so when that does not help', () => {
+    vi.useFakeTimers();
+    try {
+      let failed = 0;
+      const pool = open('', 8, (w) => w.fail());
+      pool.onFail = () => failed++;
+      expect(alive()).toHaveLength(0);
+      vi.advanceTimersByTime(600);
+      expect(alive()).toHaveLength(1);
+      alive()[0].ready();
+      expect(pool.size).toBe(1);
+      pool.observe(17, 0, 40);
+      expect(alive()).toHaveLength(2);
+      pool.dispose();
+
+      const dead = open('', 8, (w) => w.fail());
+      dead.onFail = () => failed++;
+      for (let s = 0; s < 60; s++) {
+        vi.advanceTimersByTime(1000);
+        for (const w of alive()) w.fail();
+      }
+      expect(failed).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      const closed = open('', 8, (w) => w.fail());
+      closed.dispose();
+      vi.advanceTimersByTime(60_000);
+      expect(alive()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses exactly the count given in the address, and keeps it to that visit', () => {

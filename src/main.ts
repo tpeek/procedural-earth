@@ -134,6 +134,7 @@ function connectWorld(): void {
   if (!world) return;
   input.nav = world.nav;
   world.nav.onIntervene = stopDiscovery;
+  world.pool.onFail = () => ui.fail('The surface could not be loaded', 'Check the connection, then reload the page.');
   discovery = new Discovery(world.nav, world.atlas.pois, Math.random, (to) => lightDestination(to, 9));
   ui.setDiscovery(false);
 }
