@@ -4,6 +4,7 @@ import { Rng, subSeed } from '../core/rng';
 import type { Atlas } from '../world/atlas/format';
 import { ATMOSPHERE_GLSL } from './atmosphere';
 import type { Globals } from './globals';
+import { retire } from './retire';
 
 export const LOW_DECK_KM = 5.6;
 export const HIGH_DECK_KM = 10.5;
@@ -215,7 +216,7 @@ export function bakeCloudMap(renderer: THREE.WebGLRenderer, atlas: Atlas, size: 
   scene.add(mesh);
   const camera = new THREE.CubeCamera(0.1, 10, target);
   camera.update(renderer, scene);
-  material.dispose();
+  retire(material);
   mesh.geometry.dispose();
   climate.dispose();
   return target;
@@ -355,7 +356,6 @@ export class CloudLayers {
 
   dispose(): void {
     this.geometry.dispose();
-    (this.low.material as THREE.Material).dispose();
-    (this.high.material as THREE.Material).dispose();
+    retire(this.low.material, this.high.material);
   }
 }

@@ -2,6 +2,7 @@
  *  Three small lookup tables are rendered once; everything else is ray marched. */
 import * as THREE from 'three';
 import type { Globals } from './globals';
+import { retire } from './retire';
 
 /** Air model and table lookups. Lengths in km. */
 const MODEL = /* glsl */ `
@@ -276,7 +277,7 @@ export class AtmosphereTables {
       renderer.setRenderTarget(target);
       renderer.render(scene, camera);
       renderer.setRenderTarget(null);
-      material.dispose();
+      retire(material);
     };
     run(this.targets[0], TRANSMITTANCE);
     globals.uTransmittance.value = this.targets[0].texture;

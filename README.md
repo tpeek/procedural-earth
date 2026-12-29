@@ -108,6 +108,9 @@ Some decisions worth knowing before changing things:
   `src/world` calls the built-in ones, and `npm run same-world` compares three browsers.
 - **Frame rate caps.** Safari draws 30 frames a second at most in Low Power Mode. The governor
   learns the display's own pace, so that it does not blur the picture for nothing.
+- **Shaders are deleted late.** `retire.ts` waits until the graphics chip has passed a marker.
+  Deleting them at once made Chrome log errors whenever the chip lagged behind. They also stay
+  for five seconds, so a change of quality finds its shaders ready instead of compiling them again.
 - **The worker pool finds its own size.** It starts with two workers fewer than there are cores.
   While views load, `poolTuner.ts` lets two neighbouring counts take turns and compares how many
   tiles reach the screen per second. A larger count must be at least 6 % faster, because every
@@ -175,8 +178,8 @@ Some decisions worth knowing before changing things:
 ## Tests and tools
 
 ```bash
-npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, lakes and salt flats, mipmaps, loading order, worker pool, navigation, links
-npm run check -- ui            # real browser: every control, links, a new seed
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, lakes and salt flats, mipmaps, loading order, worker pool, deleting shaders, navigation, links
+npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
 npm run check -- soak          # accelerated discovery; watches memory and clearance

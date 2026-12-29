@@ -4,6 +4,7 @@ import { Rng } from '../core/rng';
 import { ATMOSPHERE_GLSL } from './atmosphere';
 import type { ViewUniforms } from './clouds';
 import type { Globals } from './globals';
+import { retire } from './retire';
 
 const FAR_Z = /* glsl */ `
 #ifdef USE_REVERSED_DEPTH_BUFFER
@@ -134,8 +135,7 @@ export class Sky {
 
   dispose(): void {
     this.dome.geometry.dispose();
-    (this.dome.material as THREE.Material).dispose();
     this.stars.geometry.dispose();
-    (this.stars.material as THREE.Material).dispose();
+    retire(this.dome.material, this.stars.material);
   }
 }

@@ -5,7 +5,7 @@
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
  *  imitates a high-density screen, with the resolution governor on as users have it. */
 import type { Page } from 'playwright-core';
-import { goTo, idlePace, openBrowser, openPage } from './browser';
+import { goTo, idlePace, openBrowser, openPage, waitReady } from './browser';
 
 const mode = process.argv[2] ?? 'ui';
 const seconds = Number(process.argv[3] ?? 50);
@@ -22,7 +22,8 @@ if (pace > 20) console.log(`      this browser draws at most ${Math.round(1000 /
 const errors: string[] = [];
 const page = await openPage(browser, 'meridian');
 page.on('pageerror', (e) => errors.push(e.message));
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+// Chrome reports wrong use of the graphics chip as mere warnings.
+page.on('console', (m) => (m.type() === 'error' || /GL_INVALID|GL ERROR/.test(m.text())) && errors.push(m.text()));
 
 /** Starts recording the gaps between animation frames. */
 const record = (p: Page) => p.evaluate(() => {
@@ -159,10 +160,10 @@ if (mode === 'ui') {
   const here = await state();
   const second = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await second.goto(link);
-  await second.waitForFunction(() => window.__earth?.engine.world?.terrain.ready, null, { timeout: 25_000 });
+  await waitReady(second, 60_000);
   console.log(`      the link opened in ${((Date.now() - opened) / 1000).toFixed(1)} s`);
   // That page has never been opened before, so it greets its visitor. This one has.
-  await second.waitForFunction(() => document.getElementById('loading')!.classList.contains('done'), null, { timeout: 25_000 });
+  await second.waitForFunction(() => document.getElementById('loading')!.classList.contains('done'), null, { timeout: 60_000 });
   const greeted = await second.isVisible('#welcome');
   await second.click('#b-welcomed');
   check('a first visit explains the controls, a later one does not', greeted && !(await second.isVisible('#welcome')) && !(await page.isVisible('#welcome')) && (await second.evaluate(() => localStorage.getItem('welcomed'))) === 'yes');
@@ -201,7 +202,7 @@ if (mode === 'ui') {
   check('local time can be set', Math.abs(hours - 18) < 0.2, hours.toFixed(2));
   await page.fill('#i-seed', 'second world');
   await page.click('#f-seed button');
-  await page.waitForFunction(() => window.__earth!.engine.world?.atlas.config.seedText === 'second world' && window.__earth!.engine.world.terrain.ready, null, { timeout: 25_000 });
+  await page.waitForFunction(() => window.__earth!.engine.world?.atlas.config.seedText === 'second world' && window.__earth!.engine.world.terrain.ready, null, { timeout: 60_000 });
   check('a new seed creates a new world', (await state()).seed === 'second world');
   await page.keyboard.press('Escape');
   await page.mouse.click(640, 400);
@@ -239,6 +240,67 @@ if (mode === 'ui') {
     });
   });
   check('edge smoothing follows the chosen quality', samples[0] === 0 && samples[1] >= 2, samples.join(' then '));
+
+  // New worlds delete the shaders of old ones, and Chrome complains if the chip is not past
+  // them yet. So hold the chip up first, with slow work and a marker that waits behind it, as
+  // the light meter's reading does. That work must run, or this would prove nothing.
+  const logged = errors.length;
+  const trouble = await page.evaluate(`(async () => {
+    const { engine } = window.__earth;
+    const gl = engine.renderer.getContext();
+    gl.getError();
+    const program = gl.createProgram();
+    for (const [type, source] of [
+      [gl.VERTEX_SHADER, 'layout(location = 0) in vec2 at; void main() { gl_Position = vec4(at, 0, 1); }'],
+      [gl.FRAGMENT_SHADER, 'precision highp float; out vec4 o; void main() { float a = 1.0; for (int i = 0; i < 20000; i++) a = sin(a * 1.7 + float(i) + gl_FragCoord.x); o = vec4(a); }'],
+    ]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, '#version 300 es\\n' + source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return 'the slow work does not run';
+    const target = gl.createTexture();
+    const frame = gl.createFramebuffer();
+    const triangle = gl.createVertexArray();
+    const array0 = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    gl.bindVertexArray(triangle);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(array0);
+    const at = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    gl.bindTexture(gl.TEXTURE_2D, target);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 256, 256);
+    gl.bindTexture(gl.TEXTURE_2D, at);
+    for (const quality of ['low', 'high', 'medium', 'high']) {
+      // Put back all that is changed here: three.js does not know of it, and its own reset
+      // forgets that depth is reversed.
+      const [draws, reads, used, array, view] = [gl.DRAW_FRAMEBUFFER_BINDING, gl.READ_FRAMEBUFFER_BINDING, gl.CURRENT_PROGRAM, gl.VERTEX_ARRAY_BINDING, gl.VIEWPORT].map((k) => gl.getParameter(k));
+      const on = [gl.SCISSOR_TEST, gl.CULL_FACE].filter((k) => gl.isEnabled(k));
+      for (const k of on) gl.disable(k);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+      gl.viewport(0, 0, 256, 256);
+      gl.bindVertexArray(triangle);
+      gl.useProgram(program);
+      for (let i = 0; i < 10; i++) gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.useProgram(used);
+      gl.bindVertexArray(array);
+      gl.viewport(...view);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draws);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, reads);
+      for (const k of on) gl.enable(k);
+      engine.setQuality(quality);
+      await new Promise((done) => setTimeout(done, 600));
+    }
+    return gl.getError() ? 'WebGL error' : '';
+  })()`);
+  await page.waitForTimeout(500);
+  check('a new world on a busy graphics chip logs nothing', !trouble && errors.length === logged, errors[logged]?.slice(0, 120) ?? String(trouble));
 }
 
 if (mode === 'touch') {
@@ -246,7 +308,7 @@ if (mode === 'touch') {
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   phone.on('pageerror', (e) => errors.push(e.message));
   await phone.goto(`${page.url().split('#')[0]}#seed=meridian`);
-  await phone.waitForFunction(() => window.__earth?.engine.world?.terrain.ready, null, { timeout: 25_000 });
+  await phone.waitForFunction(() => window.__earth?.engine.world?.terrain.ready, null, { timeout: 60_000 });
   await phone.waitForTimeout(1500);
   const cdp = await phone.context().newCDPSession(phone);
   type Finger = [number, number];

@@ -5,6 +5,7 @@ import type { Vec3 } from '../../core/math';
 import { type TileNode, tileDistance } from '../../terrain/quadtree';
 import { KINDS, MAX_TREES, TURNS, type Trees } from '../../world/trees';
 import type { Globals } from '../globals';
+import { retire } from '../retire';
 import { takePortraits } from './portraits';
 import { createTreeMaterials, share, type TreeTextures } from './treeMaterial';
 import { growTrees } from './treeModels';
@@ -221,8 +222,7 @@ export class Forest {
   dispose(): void {
     for (const s of [...this.near, ...this.groves.values(), ...this.free]) s.mesh.geometry.dispose();
     this.quad.dispose();
-    this.materials.model.dispose();
-    this.materials.portrait.dispose();
+    retire(this.materials.model, this.materials.portrait);
     this.group.clear();
   }
 }

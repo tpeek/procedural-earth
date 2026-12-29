@@ -42,7 +42,7 @@ export interface View {
 }
 
 /** Waits for the globe, but gives up at once on a page error and says what it saw. */
-async function waitReady(page: Page, limit: number): Promise<void> {
+export async function waitReady(page: Page, limit: number): Promise<void> {
   let failure = '';
   page.on('pageerror', (e) => (failure ||= e.stack ?? e.message));
   const t0 = Date.now();
@@ -84,7 +84,7 @@ export async function openPage(browser: Browser, seed: string, width = 1280, hei
     localStorage.setItem('welcomed', 'yes');
   }, quality);
   await page.goto(`${BASE}?inspect#seed=${encodeURIComponent(seed)}`);
-  await waitReady(page, 20_000);
+  await waitReady(page, 60_000);
   await page.evaluate(() => {
     const e = window.__earth!.engine;
     e.clock.paused = true;

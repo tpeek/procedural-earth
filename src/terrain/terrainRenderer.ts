@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { dirToFace, FACES, type FaceCoord } from '../core/cubeSphere';
 import { length, type Vec3 } from '../core/math';
 import type { Globals } from '../render/globals';
+import { retire } from '../render/retire';
 import { createTerrainMaterial } from '../render/terrainMaterial';
 import type { TileOptions } from '../world/tileBuilder';
 import type { TileWorkerPool } from '../workers/worldService';
@@ -234,7 +235,7 @@ export class TerrainRenderer {
     this.disposed = true;
     for (const n of this.cache.tiles) n.slot?.dispose();
     for (const s of this.free) s.dispose();
-    this.material.dispose();
+    retire(this.material);
     this.group.clear();
   }
 }

@@ -7,6 +7,7 @@ import type { ViewUniforms } from '../render/clouds';
 import { createGlobals } from '../render/globals';
 import { createNoiseTexture } from '../render/noiseTexture';
 import { PostProcess } from '../render/postprocess';
+import { clearRetired } from '../render/retire';
 import { TreeArt } from '../render/trees/forest';
 import type { ViewPoint } from '../terrain/quadtree';
 import { generateAtlas } from '../workers/worldService';
@@ -230,6 +231,7 @@ export class Engine {
     this.renderer.setRenderTarget(this.post.target);
     this.renderer.render(world.scene, cam);
     this.post.render(this.renderer);
+    clearRetired(this.renderer.getContext() as WebGL2RenderingContext, performance.now());
   }
 
   /** Holds back exposure over snow, sand and glint, and opens up a little under dark

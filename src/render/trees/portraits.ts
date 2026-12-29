@@ -3,6 +3,7 @@
  *  right from the air, where a single flat picture would lie down. */
 import * as THREE from 'three';
 import { KINDS } from '../../world/trees';
+import { retire } from '../retire';
 import { REACH } from './treeModels';
 
 /** Views around the tree, and the heights they are taken from, in degrees above level. */
@@ -94,7 +95,6 @@ export function takePortraits(renderer: THREE.WebGLRenderer, models: THREE.Buffe
   renderer.render(scene, camera);
   renderer.setRenderTarget(before);
   back.geometry.dispose();
-  material.dispose();
-  blank.dispose();
+  retire(material, blank);
   return target;
 }
