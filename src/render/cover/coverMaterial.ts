@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { ATMOSPHERE_GLSL } from '../atmosphere';
 import type { Globals } from '../globals';
 import { PROBE_GLSL } from '../lightProbe';
-import { NOISE_CELLS } from '../noiseTexture';
+import { fit, TILE_NOISE_GLSL } from '../noiseTexture';
 import { SHADOW_GLSL } from '../shadows';
 import { TREE_SHADOW_GLSL } from '../trees/treeShade';
 import { WIND_GLSL } from '../wind';
@@ -31,9 +31,7 @@ uniform float uTotal;
 uniform float uFade;
 uniform sampler2D uColor, uData;
 uniform vec2 uTexMap;
-uniform vec3 uDetailOrigin;
-uniform vec3 uDetailFine;
-#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+${TILE_NOISE_GLSL}#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
 out float vFragDepth;
 #endif
 uint scramble(uint v) {
@@ -59,8 +57,7 @@ vec3 groundAt(ivec2 plot, vec2 at, out vec3 across, out vec3 down) {
 }
 /** Noise at a wavelength in metres, -1..1, the same as the ground's own detail has. */
 float rough(vec3 local, float lambda) {
-  vec3 o = lambda * ${NOISE_CELLS.toFixed(1)} <= 96.0 ? uDetailFine : uDetailOrigin;
-  return textureLod(uNoise, (o + local) / (lambda * ${NOISE_CELLS.toFixed(1)}), 0.0).r * 2.0 - 1.0;
+  return textureLod(uNoise, noiseSpot(local, lambda), 0.0).r * 2.0 - 1.0;
 }
 void project(vec3 rel) {
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.0);
@@ -111,8 +108,8 @@ void main() {
   // Grass grows in patches, more broken where it is dry.
   float dry = smoothstep(0.27, 0.45, family);
   float wood = 1.0 - smoothstep(0.1, 0.22, family);
-  float broad = rough(local, 14.0);
-  float fine = rough(local, 2.0);
+  float broad = rough(local, ${fit(14)});
+  float fine = rough(local, ${fit(2)});
   float grow = grassy(family) * smoothstep(0.05, 0.3, textureLod(uData, uv, 0.0).z);
   grow *= smoothstep(-0.55, 0.15, 0.5 * broad + 0.8 * fine + mix(0.45, -0.1, max(dry, wood)));
   float grown = grownBy(grow * left);
@@ -198,7 +195,7 @@ void main() {
   vec2 uv = (vec2(plot) + at) / float(uSide) * uTexMap.x + uTexMap.y;
   vec4 soil = textureLod(uColor, uv, 0.0);
   float lie = stony(soil.a) * smoothstep(-0.05, 0.15, textureLod(uData, uv, 0.0).z);
-  lie *= smoothstep(-0.5, 0.45, 0.6 * rough(local, 9.0) + 0.6 * rough(local, 1.6) + 0.25 * lie);
+  lie *= smoothstep(-0.5, 0.45, 0.6 * rough(local, ${fit(9)}) + 0.6 * rough(local, ${fit(1.6)}) + 0.25 * lie);
   float grown = grownBy(lie * kept(dist));
   float slant = dot(uCamUp, uSunDir);
   if (grown <= 0.0 || (aShadow > 0.5 && slant < 0.05)) { none(); vRel = vec3(0.0); return; }

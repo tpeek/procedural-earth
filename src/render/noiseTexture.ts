@@ -7,6 +7,27 @@ export const NOISE_SIZE = 48;
 /** Lattice cells across the texture for the base octave. */
 export const NOISE_CELLS = 6;
 
+/** Metres after which the place of a tile in the noise starts over: one for wavelengths up to 16 m,
+ *  whose digits would not last for the other. */
+export const FINE_PERIOD = NOISE_CELLS * 16;
+export const DETAIL_PERIOD = NOISE_CELLS * 65536;
+
+/** The wavelength in metres closest to lambda that fits, as GLSL. Patterns read relative to a tile only
+ *  join with those of the next tile where whole waves fit into the period. Powers of two always do. */
+export const fit = (lambda: number): string => {
+  const period = (lambda <= 16 ? FINE_PERIOD : DETAIL_PERIOD) / NOISE_CELLS;
+  return (period / Math.round(period / lambda)).toFixed(9);
+};
+
+export const TILE_NOISE_GLSL = /* glsl */ `
+uniform vec3 uDetailOrigin;
+uniform vec3 uDetailFine;
+/** Where to read the noise for a place on this tile at a wavelength in metres, which has to fit(). */
+vec3 noiseSpot(vec3 local, float lambda) {
+  return ((lambda <= 16.0 ? uDetailFine : uDetailOrigin) + local) / (lambda * ${NOISE_CELLS.toFixed(1)});
+}
+`;
+
 function periodicNoise(size: number, cells: number, seed: number): Float32Array {
   const grad = new Float32Array(cells ** 3 * 3);
   for (let i = 0; i < cells ** 3; i++) {

@@ -2,7 +2,8 @@
  *  that a wave runs through a meadow. */
 import * as THREE from 'three';
 import type { Vec3 } from '../core/math';
-import { cross, length, scale } from '../core/math';
+import { clamp, cross, length, scale } from '../core/math';
+import { prevailingWind } from '../world/atlas/climate';
 import type { Globals } from './globals';
 
 /** Speed of the gusts, metres a second. */
@@ -30,10 +31,15 @@ export class Wind {
 
   /** @param eye the camera, in planet-fixed metres */
   update(eye: Vec3, dt: number): void {
-    // From the west, as winds mostly blow in temperate zones.
-    const east = cross([0, 1, 0], eye);
+    // The way it mostly blows at this latitude, which is also what shaped the climate.
+    const up = scale(eye, 1 / length(eye));
+    const east = cross([0, 1, 0], up);
     const l = length(east);
-    const to: Vec3 = l > 1 ? scale(east, 1 / l) : [1, 0, 0];
+    const x: Vec3 = l > 1e-6 ? scale(east, 1 / l) : [1, 0, 0];
+    const y = cross(up, x);
+    const { u, v } = prevailingWind((Math.asin(clamp(up[1], -1, 1)) * 180) / Math.PI);
+    const speed = Math.hypot(u, v) || 1;
+    const to = [0, 1, 2].map((k) => (x[k] * u + y[k] * v) / speed) as Vec3;
     const g = this.globals;
     g.uWind.value.set(...to);
     const at = [0, 1, 2].map((k) => {

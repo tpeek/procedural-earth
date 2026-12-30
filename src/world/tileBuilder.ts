@@ -5,7 +5,7 @@ import { subSeed } from '../core/rng';
 import { AT, BATCH, NODE_ROW, NODE_STEP, OUT, STATE } from './layout';
 import { splitOctave } from './octaves';
 import type { Terrain } from './terrain';
-import { GRID_WIDTH, mipSize } from './texels';
+import { DRY, GRID_WIDTH, mipSize, toHalf } from './texels';
 import { plantTrees, TREE_LEVEL, type Trees } from './trees';
 import { plantUndergrowth, UNDERGROWTH_LEVEL } from './undergrowth';
 
@@ -29,6 +29,8 @@ export interface TileData {
   center: Vec3;
   boundRadius: number;
   minHeight: number;
+  /** No open water on it, nor right beside it. */
+  dry: boolean;
   maxHeight: number;
   /** xyz per vertex, main grid then skirt. */
   position: Float32Array;
@@ -288,8 +290,15 @@ export function buildTile(terrain: Terrain, key: TileKey, opt: TileOptions): Til
     ? plantUndergrowth(grid, { quads: Q, position, split }, key, T, subSeed(terrain.atlas.config.seed, 'undergrowth')) : null;
   return {
     index: buildTileIndex(Q, split), key, center, boundRadius: Math.sqrt(bound), minHeight: minH, maxHeight: maxH,
-    position, morph, heights, color, data, trees, undergrowth,
+    dry: isDry(data, TW * TW, spacing), position, morph, heights, color, data, trees, undergrowth,
   };
+}
+
+/** Whether no texel lies in or beside open water: all others are marked with the same height above it. */
+function isDry(data: Uint16Array, texels: number, spacing: number): boolean {
+  const mark = toHalf(spacing * DRY);
+  for (let k = 2; k < texels * 4; k += 4) if (data[k] !== mark) return false;
+  return true;
 }
 
 /** Triangles for a tile's grid and skirt. */

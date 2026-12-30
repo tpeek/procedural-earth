@@ -5,17 +5,16 @@ import { length, type Vec3 } from '../core/math';
 import type { TileLook } from '../render/cover/groundCover';
 import type { Globals } from '../render/globals';
 import { retire } from '../render/retire';
-import { createTerrainMaterial } from '../render/terrainMaterial';
+import { createTerrainMaterials, type TerrainMaterials } from '../render/terrainMaterial';
 import type { TileOptions } from '../world/tileBuilder';
 import type { TileWorkerPool } from '../workers/worldService';
+import { DETAIL_PERIOD, FINE_PERIOD } from '../render/noiseTexture';
 import { TREE_LEVEL } from '../world/trees';
 import { MAX_LEVEL, morphRange, select, TileNode, tileDistance, USE, type ViewPoint } from './quadtree';
 import { TileCache } from './tileCache';
 import { SharedTileGeometry, TileSlot } from './tileSlot';
 
 const FADE_SECONDS = 0.45;
-const DETAIL_PERIOD = 6 * 65536;
-const FINE_PERIOD = 96;
 
 export interface TerrainSettings {
   options: TileOptions;
@@ -40,7 +39,13 @@ export class TerrainRenderer {
   /** Grows whenever a tile comes or goes. */
   changes = 0;
   readonly stats: TerrainStats = { drawn: 0, resident: 0, slots: 0, pending: 0, generated: 0, meanTileMs: 0 };
-  readonly material: ReturnType<typeof createTerrainMaterial>;
+  readonly materials: TerrainMaterials;
+  /** Whether a tile with water on it is in view. */
+  watery = false;
+  /** Whether water is close enough to show waves and reflections. */
+  lively = true;
+  /** Those that were never drawn with. The first tiles take turns, so that all compile while loading. */
+  private readonly unused: Set<THREE.ShaderMaterial>;
   readonly roots: TileNode[];
   private readonly shared: SharedTileGeometry;
   private readonly cache: TileCache;
@@ -66,9 +71,10 @@ export class TerrainRenderer {
   ) {
     this.cache = new TileCache(settings.cacheSize);
     this.shared = new SharedTileGeometry(settings.options);
-    this.material = createTerrainMaterial(globals, uLogFC);
+    this.materials = createTerrainMaterials(globals, uLogFC);
+    this.unused = new Set([this.materials.wet, this.materials.far, this.materials.dry]);
     const T = settings.options.texels;
-    this.material.tile.uTexMap.value.set(T / (T + 1), 0.5 / (T + 1));
+    this.materials.tile.uTexMap.value.set(T / (T + 1), 0.5 / (T + 1));
     this.roots = FACES.map((_, face) => new TileNode({ face, level: 0, ix: 0, iy: 0 }, null, radius));
     this.group.matrixAutoUpdate = false;
   }
@@ -114,6 +120,7 @@ export class TerrainRenderer {
     for (const n of this.drawn) if (n.slot) n.slot.mesh.visible = false;
     this.wooded.clear();
     this.finest.clear();
+    this.watery = false;
     for (const n of sel.draw) this.show(n, view.eye, dt);
     this.drawn = sel.draw;
     for (const n of this.cache.clear(this.frame)) this.release(n);
@@ -153,7 +160,7 @@ export class TerrainRenderer {
   }
 
   private createSlot(): TileSlot {
-    const slot = new TileSlot(this.shared, this.material, this.settings.anisotropy);
+    const slot = new TileSlot(this.shared, this.materials.wet, this.settings.anisotropy);
     this.group.add(slot.mesh);
     this.stats.slots++;
     return slot;
@@ -180,7 +187,15 @@ export class TerrainRenderer {
     if (wooded) this.wooded.add(carrier!);
     if (node.key.level === MAX_LEVEL) this.finest.add(node);
 
-    const u = this.material.tile;
+    // Up to a distance a tile blends into its parent, which may have water where it has none.
+    const dry = node.data!.dry && (parent?.data?.dry ?? true);
+    if (!dry) this.watery = true;
+    let material = dry ? this.materials.dry : this.lively ? this.materials.wet : this.materials.far;
+    if (this.unused.size && !this.unused.has(material)) [material] = this.unused;
+    this.unused.delete(material);
+    mesh.material = material;
+
+    const u = this.materials.tile;
     const [m0, m1] = morphRange(node, this.splitFactor);
     const face = FACES[node.key.face];
     mesh.onBeforeRender = () => {
@@ -197,13 +212,13 @@ export class TerrainRenderer {
       u.uFaceU.value.set(face.u[0], face.u[1], face.u[2]);
       u.uDetailOrigin.value.set(mod(c[0], DETAIL_PERIOD), mod(c[1], DETAIL_PERIOD), mod(c[2], DETAIL_PERIOD));
       u.uDetailFine.value.set(mod(c[0], FINE_PERIOD), mod(c[1], FINE_PERIOD), mod(c[2], FINE_PERIOD));
-      this.material.uniformsNeedUpdate = true;
+      material.uniformsNeedUpdate = true;
     };
   }
 
   /** What the shader of a tile knows about its ground, for whatever else grows from it. */
   readonly look = (node: TileNode): TileLook => ({
-    color: node.slot!.color, data: node.slot!.data, texMap: this.material.tile.uTexMap.value,
+    color: node.slot!.color, data: node.slot!.data, texMap: this.materials.tile.uTexMap.value,
     origin: node.center.map((v) => mod(v, DETAIL_PERIOD)) as Vec3, fine: node.center.map((v) => mod(v, FINE_PERIOD)) as Vec3,
   });
 
@@ -261,7 +276,7 @@ export class TerrainRenderer {
     this.disposed = true;
     for (const n of this.cache.tiles) n.slot?.dispose();
     for (const s of this.free) s.dispose();
-    retire(this.material);
+    for (const m of [this.materials.wet, this.materials.far, this.materials.dry]) retire(m);
     this.group.clear();
   }
 }

@@ -366,9 +366,9 @@ describe('worker pool', () => {
 
   it('gives each question about the ground its own answer', async () => {
     const pool = open();
-    const answers = Promise.all([pool.probe([1, 0, 0], 5), pool.fog([1, 0, 0]), pool.probe([0, 1, 0], 5), pool.fog([0, 1, 0])]);
+    const answers = Promise.all([pool.probe([1, 0, 0], 5), pool.fog([1, 0, 0]), pool.probe([0, 1, 0], 5), pool.shore([0, 1, 0], 512)]);
     for (const w of alive().reverse()) while (w.work());
-    expect(await answers).toEqual(['probe', 'fog', 'probe', 'fog'].map((to) => ({ to })));
+    expect(await answers).toEqual(['probe', 'fog', 'probe', 'shore'].map((to) => ({ to })));
   });
 
   it('grows where more workers are faster', () => {

@@ -5,6 +5,7 @@ import type { Progress } from '../world/atlas/buildAtlas';
 import type { Atlas } from '../world/atlas/format';
 import type { WorldConfig } from '../world/config';
 import type { FogMap } from '../world/fogMap';
+import type { ShoreMap } from '../world/shoreMap';
 import type { TileData, TileKey, TileOptions } from '../world/tileBuilder';
 import { PoolTuner } from './poolTuner';
 import type { AtlasRequest, AtlasResponse, ProbeResult, TileRequest, TileResponse } from './protocol';
@@ -176,6 +177,11 @@ export class TileWorkerPool {
   /** Where fog can lie around a point. */
   fog(dir: Vec3): Promise<FogMap> {
     return this.ask((id) => ({ type: 'fog', id, dir }));
+  }
+
+  /** Where the shore lies around a point, up to reach metres away. */
+  shore(dir: Vec3, reach: number): Promise<ShoreMap> {
+    return this.ask((id) => ({ type: 'shore', id, dir, reach }));
   }
 
   private ask<T>(question: (id: number) => TileRequest): Promise<T> {
