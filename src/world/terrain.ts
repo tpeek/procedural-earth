@@ -53,7 +53,7 @@ export class Terrain {
   readonly atlas: Atlas;
   readonly radius: number;
   readonly kernel: Kernel;
-  private readonly sample = {} as TerrainSample;
+  private readonly result = {} as TerrainSample;
   private readonly fc: FaceCoord = { face: 0, s: 0, t: 0 };
   /** Points of the batch that have volcanoes around. */
   private readonly hot = new Uint8Array(BATCH);
@@ -109,14 +109,37 @@ export class Terrain {
     return p;
   }
 
+  /** The same for the first points of the batch at once. `target` holds three numbers for each, and
+   *  the batch where to begin. Six rounds from the target itself end some 50 m away, as do three
+   *  from close by. */
+  approach(target: Float64Array, count: number, rounds: number): void {
+    const { f64: F, state: st } = this.kernel;
+    const { warps } = this.plan(1000);
+    for (let k = 0; k < rounds; k++) {
+      this.kernel.warp(count, warps);
+      for (let i = 0; i < count; i++) {
+        const x = F[i] + 0.8 * (target[i * 3] - st[S.dx + i]);
+        const y = F[BATCH + i] + 0.8 * (target[i * 3 + 1] - st[S.dy + i]);
+        const z = F[2 * BATCH + i] + 0.8 * (target[i * 3 + 2] - st[S.dz + i]);
+        const l = 1 / Math.sqrt(x * x + y * y + z * z);
+        this.place(i, x * l, y * l, z * l);
+      }
+    }
+  }
+
+  /** Evaluates the first points of the batch and leaves the results in `kernel.out`. */
+  sample(count: number, spacing: number): void {
+    this.begin(count, spacing, 0);
+    this.carve(0, count, spacing, 0);
+    this.land(0, count, spacing);
+  }
+
   /** Exact evaluation at one point. */
   evaluate(x: number, y: number, z: number, spacing: number): TerrainSample {
     this.place(0, x, y, z);
-    this.begin(1, spacing, 0);
-    this.carve(0, 1, spacing, 0);
-    this.land(0, 1, spacing);
+    this.sample(1, spacing);
     const { state: st, out } = this.kernel;
-    const s = this.sample;
+    const s = this.result;
     s.height = out[OUT.height];
     s.waterLevel = out[OUT.waterLevel];
     s.wet = out[OUT.wet] > 0;

@@ -10,8 +10,8 @@ const post = (m: AtlasResponse, transfer: Transferable[] = []) => self.postMessa
 
 self.onmessage = (e: MessageEvent<AtlasRequest>) => {
   try {
-    const atlas = buildAtlas(e.data.config, (fraction, stage) => post({ type: 'progress', fraction, stage }));
     const kernel = compileKernel();
+    const atlas = buildAtlas(e.data.config, (fraction, stage) => post({ type: 'progress', fraction, stage }), kernel);
     atlas.pois = settlePlaces(new Terrain(atlas, makeKernel(kernel, atlas)), atlas.pois);
     post({ type: 'done', atlas, kernel }, [
       atlas.fields.buffer, atlas.lake.buffer, atlas.first.buffer, atlas.passing.buffer, atlas.rivers.buffer,
