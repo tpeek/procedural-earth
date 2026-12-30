@@ -1,5 +1,5 @@
 /** Browser checks against a running dev or preview server.
- *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | clouds | weather | water | touch | soak   (each takes about a minute)
+ *  tsx scripts/check.ts frames | zoom | ui | controls | recover | shadows | plants | clouds | weather | water | touch | soak   (each takes about a minute)
  *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
  *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
@@ -94,6 +94,300 @@ if (mode === 'zoom') {
   await page.waitForTimeout(2500);
   const high = await state();
   check('scrolling back returns to orbit', high.altitude > 1e7, `${Math.round(high.altitude / 1000)} km`);
+}
+
+/** Shows the greeting in windows of many sizes and lists those where it lies over something else. */
+const greeting = async (p: Page) => {
+  const was = p.viewportSize()!;
+  await p.evaluate(() => window.__earth!.ui.welcome());
+  const over: string[] = [];
+  for (const [w, h] of [[320, 480], [320, 568], [320, 640], [360, 600], [360, 640], [375, 667], [412, 600], [390, 844], [568, 320], [667, 375], [844, 390], [1280, 800]]) {
+    await p.setViewportSize({ width: w, height: h });
+    await p.waitForTimeout(60);
+    const hit = await p.evaluate(() => {
+      const greeting = document.getElementById('welcome')!;
+      const g = greeting.getBoundingClientRect();
+      const under = ['.rail', '.readout'].filter((s) => {
+        const o = document.querySelector(s)!.getBoundingClientRect();
+        return g.right > o.left && g.left < o.right && g.bottom > o.top && g.top < o.bottom;
+      });
+      const spills = [...greeting.querySelectorAll('*')].some((e) => {
+        const q = e.getBoundingClientRect();
+        return q.right > g.right - 8 || q.bottom > g.bottom;
+      });
+      return [...under, ...(spills ? ['its own edge'] : [])];
+    });
+    if (hit.length) over.push(`${w}×${h}: ${hit.join(', ')}`);
+  }
+  await p.evaluate(() => (document.getElementById('welcome')!.hidden = true));
+  await p.setViewportSize(was);
+  return over;
+};
+
+if (mode === 'controls') {
+  // What hands do that a tidy script would not: keys let go late, fingers left behind.
+  const still = (p = page) => p.evaluate(() => {
+    const n = window.__earth!.engine.nav!;
+    n.flyTo({ lat: 0.35, lon: -2, range: 500_000, heading: 0, tilt: 0 }, 1000);
+    n.flight!.elapsed = n.flight!.duration;
+  }).then(() => p.waitForTimeout(250));
+  /** How far the camera still moves, once a glide would be over. */
+  const drift = async () => {
+    await page.waitForTimeout(1800);
+    const a = await state();
+    await page.waitForTimeout(300);
+    const b = await state();
+    return Math.hypot(b.lat - a.lat, b.lon - a.lon);
+  };
+  const settings = (open: boolean) => page.evaluate((o) => window.__earth!.ui.toggleSettings(o), open);
+
+  const drifting: string[] = [];
+  let went = 0;
+  for (const [name, by] of [['Alt', 'Alt'], ['Control', 'Control'], ['Command', 'Meta'], ['a list', '']] as const) {
+    await still();
+    await settings(!by);
+    const from = await state();
+    await page.keyboard.down('KeyW');
+    await page.waitForTimeout(300);
+    went = Math.max(went, (await state()).lat - from.lat);
+    if (by) await page.keyboard.down(by);
+    else await page.focus('#i-quality');
+    await page.keyboard.up('KeyW');
+    if (by) await page.keyboard.up(by);
+    if ((await drift()) > 1e-6) drifting.push(name);
+  }
+  await settings(false);
+  check('W moves until it is let go, also along with other keys', went > 1e-4 && drifting.length === 0, drifting.join(', '));
+
+  // Where German keyboards have plus and minus. Swedish ones have plus where Americans have minus.
+  const wrong: string[] = [];
+  for (const [key, code, closer] of [['+', 'BracketRight', true], ['-', 'Slash', false], ['+', 'Minus', true], ['=', 'Equal', true], ['-', 'NumpadSubtract', false]] as const) {
+    await still();
+    await page.evaluate(([key, code]) => {
+      for (const type of ['keydown', 'keyup']) document.getElementById('view')!.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true }));
+    }, [key, code]);
+    await page.waitForTimeout(700);
+    const { range } = await state();
+    if (closer ? range > 450_000 : range < 550_000) wrong.push(`${key} at ${code}`);
+  }
+  check('plus and minus zoom on other keyboards too', wrong.length === 0, wrong.join(', '));
+
+  await page.click('#b-settings');
+  await page.keyboard.press('Escape');
+  const atOnce = !(await page.isVisible('#settings'));
+  await page.click('#b-settings');
+  await page.mouse.click(300, 300);
+  await page.keyboard.press('Escape');
+  check('Escape closes the settings, wherever the focus is', atOnce && !(await page.isVisible('#settings')));
+
+  /** Plays touches inside the page: [milliseconds to wait, finger, what it does, x, y]. */
+  type Touch = [number, number, 'down' | 'move' | 'up', number, number];
+  const touch = (steps: Touch[]) => page.evaluate(async (steps) => {
+    const view = document.getElementById('view')!;
+    const real = view.setPointerCapture;
+    view.setPointerCapture = () => {};
+    const nav = window.__earth!.engine.nav!;
+    const seen = [];
+    for (const [wait, pointerId, what, clientX, clientY] of steps) {
+      await new Promise((r) => setTimeout(r, wait));
+      view.dispatchEvent(new PointerEvent(`pointer${what}`, { pointerId, pointerType: 'touch', clientX, clientY, bubbles: true, button: what === 'move' ? -1 : 0 }));
+      seen.push({ lat: nav.state.lat, lon: nav.state.lon });
+    }
+    view.setPointerCapture = real;
+    return { seen, flying: !!nav.flight };
+  }, steps);
+  const swipe = (x: number): Touch[] => [[40, 1, 'down', x, 400], [16, 1, 'move', x - 30, 400], [16, 1, 'move', x - 70, 400], [16, 1, 'move', x - 110, 400], [10, 1, 'up', x - 110, 400]];
+  const tap = (x: number, wait: number): Touch[] => [[wait, 1, 'down', x, 400], [50, 1, 'up', x + 2, 401]];
+  await still();
+  const swiped = await touch([...swipe(700), ...swipe(700)]);
+  await still();
+  const once = await touch([...swipe(700), ...tap(590, 60)]);
+  await still();
+  const twice = await touch([...tap(700, 0), ...tap(704, 80)]);
+  check('two quick swipes are no double tap, two taps are', !swiped.flying && !once.flying && twice.flying, [swiped, once, twice].map((t) => t.flying).join(', '));
+  await page.waitForTimeout(100);
+
+  await still();
+  const { seen: three } = await touch([[0, 1, 'down', 440, 400], [30, 2, 'down', 840, 400], [30, 3, 'down', 640, 700], [16, 3, 'move', 700, 600], [16, 1, 'move', 441, 400], [16, 3, 'move', 760, 500], [16, 2, 'move', 841, 400], [16, 3, 'up', 760, 500], [16, 2, 'up', 841, 400], [16, 1, 'up', 441, 400]]);
+  const jumped = Math.max(...three.map((s) => Math.hypot(s.lat - three[0].lat, s.lon - three[0].lon)));
+  check('a third finger changes nothing', jumped < 2e-3, jumped.toExponential(1));
+  await still();
+  const { seen: after } = await touch([[0, 1, 'down', 540, 400], [30, 2, 'down', 740, 400], [30, 1, 'move', 520, 400], [30, 1, 'up', 520, 400], [60, 2, 'move', 700, 400], [30, 2, 'move', 640, 400], [30, 2, 'move', 600, 400], [200, 2, 'up', 600, 400]]);
+  check('the finger that stays after a pinch moves the globe', after[6].lon - after[3].lon > 5e-3, (after[6].lon - after[3].lon).toExponential(1));
+
+  // Sideways, as on a trackpad that is swiped not quite straight.
+  const flying = async (deltaX: number, deltaY: number) => {
+    await still();
+    await page.click('#b-discover');
+    await page.evaluate(() => window.__earth!.engine.nav!.flyTo({ lat: 0.5, lon: -1.5, range: 900_000, heading: 0, tilt: 0 }));
+    await page.mouse.move(640, 300);
+    await page.mouse.wheel(deltaX, deltaY);
+    await page.waitForTimeout(150);
+    return (await state()).flying && (await page.getAttribute('#b-discover', 'aria-pressed')) === 'true';
+  };
+  const [sideways, upward] = [await flying(120, 8), await flying(0, -120)];
+  check('scrolling sideways leaves a tour alone, scrolling up ends it', sideways && !upward, `${sideways}, ${upward}`);
+  await still();
+
+  await settings(true);
+  const ends: string[] = [];
+  for (const key of ['Home', 'End']) {
+    await page.focus('#i-time');
+    await page.keyboard.press(key);
+    await page.waitForTimeout(300);
+    ends.push(`${await page.inputValue('#i-time')} is ${await page.textContent('#o-time')}`);
+  }
+  check('the time slider stays at the end it is moved to', ends[0] === '0 is 00:00' && ends[1] === '23.95 is 23:57', ends.join(', '));
+  await settings(false);
+
+  const over = await greeting(page);
+  check('the greeting leaves buttons and readout free in every window', over.length === 0, over.join('; '));
+
+  // The name of the place comes from the workers, which a change of quality replaces.
+  await page.evaluate(() => {
+    const e = window.__earth!.engine;
+    const other = e.quality === 'low' ? 'medium' : 'low';
+    const list = document.getElementById('i-quality') as HTMLSelectElement;
+    const pick = (q: string) => {
+      list.value = q;
+      list.dispatchEvent(new Event('change'));
+    };
+    const back = e.quality;
+    // An answer that never comes, as from a worker that is stopped while it thinks.
+    const { pool } = e.world!;
+    pool.probe = () => new Promise(() => {});
+    setTimeout(() => {
+      pick(other);
+      pick(back);
+    }, 800);
+  });
+  await page.waitForTimeout(1200);
+  await page.waitForFunction(() => window.__earth!.engine.world!.terrain.ready, null, { timeout: 30_000 });
+  const names = new Set<string>();
+  for (const [lat, lon] of [[0.9, 77.2], [-10, 85], [20, -117], [80, 0]]) {
+    await goTo(page, { seed: 'meridian', lat, lon, range: 60_000 }, 30_000);
+    await page.waitForTimeout(900);
+    names.add((await page.textContent('#r-biome')) ?? '');
+  }
+  check('the name of the place keeps up after a change of quality', names.size >= 3, [...names].join('; '));
+
+  // A name of 64 letters without a gap, in every window.
+  const long = 'W'.repeat(64);
+  await page.fill('#i-seed', long, { force: true });
+  const covered: string[] = [];
+  await page.evaluate((s) => window.__earth!.ui.setSeed(s), long);
+  for (const [w, h] of [[1280, 800], [700, 800], [390, 844], [844, 390], [667, 375], [320, 568]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.waitForTimeout(60);
+    if (process.argv[3]) await page.screenshot({ path: `${process.argv[3]}/long-${w}.png` });
+    const hit = await page.evaluate(() => {
+      const [a, b] = ['.readout', '.rail'].map((s) => document.querySelector(s)!.getBoundingClientRect());
+      const text = document.getElementById('r-seed')!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const t = range.getBoundingClientRect();
+      return (a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom) || a.left < 0 || a.right > innerWidth || a.top < 0 || t.right > a.right || t.bottom > a.bottom;
+    });
+    if (hit) covered.push(`${w}×${h}`);
+  }
+  check('a long name of a world stays in its place', covered.length === 0, covered.join(', '));
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // The address of a world that is still being made.
+  await still();
+  await page.evaluate(() => window.__earth!.ui.toggleSettings(true));
+  await page.fill('#i-seed', 'third world');
+  await page.click('#f-seed button');
+  const early = new Set<string>();
+  for (const t0 = Date.now(); Date.now() - t0 < 60_000 && !(await page.evaluate(() => document.getElementById('loading')!.classList.contains('done'))); ) {
+    early.add(new URL(page.url()).hash);
+    await page.waitForTimeout(100);
+  }
+  // The address follows within two seconds, or later on a busy computer.
+  await page.waitForFunction(() => /&at=/.test(location.hash), null, { timeout: 15_000 }).catch(() => {});
+  const late = new URL(page.url()).hash;
+  check('the address never mixes two worlds', early.size === 1 && early.has('#seed=third+world') && late.startsWith('#seed=third+world&at='), [...early, late].join(' '));
+  // A link whose name is too long, and would be cut through the middle of an emoji.
+  await page.evaluate((name) => (location.hash = `#${new URLSearchParams({ seed: name })}`), `x${'🌍'.repeat(40)}`);
+  await page.waitForFunction(() => window.__earth!.engine.world?.atlas.config.seedText.startsWith('x') && document.getElementById('loading')!.classList.contains('done') && /&at=/.test(location.hash), null, { timeout: 60_000 });
+  const linked = await page.evaluate(() => [window.__earth!.engine.world!.atlas.config.seedText, new URLSearchParams(location.hash.slice(1)).get('seed')!]);
+  check('a link to a world with a long name of emoji leads back to it', linked[0] === linked[1], linked.map((n) => `${n.slice(0, 3)}…${n.slice(-2)}, ${n.length} long`).join(' and '));
+
+  // As when the window moves to another screen. Only the density changes, not the size.
+  const dense = await page.evaluate(async () => {
+    const e = window.__earth!.engine;
+    const before = e.canvas.width;
+    const real = devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: real * 1.5, configurable: true });
+    await new Promise((r) => setTimeout(r, 400));
+    const after = e.canvas.width;
+    Object.defineProperty(window, 'devicePixelRatio', { value: real, configurable: true });
+    await new Promise((r) => setTimeout(r, 400));
+    return [before, after, e.canvas.width];
+  });
+  check('the picture follows the density of the screen', dense[1] > dense[0] * 1.2 && dense[2] === dense[0], dense.join(', '));
+}
+
+if (mode === 'recover') {
+  /** Average colour in each square of an 8 by 5 grid over the picture. */
+  const squares = async () => {
+    const shot = (await page.screenshot({ type: 'png' })).toString('base64');
+    return page.evaluate(async (shot) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${shot}`)).blob());
+      const c = new OffscreenCanvas(8, 5).getContext('2d')!;
+      c.imageSmoothingQuality = 'high';
+      c.drawImage(image, 0, 0, 8, 5);
+      return [...c.getImageData(0, 0, 8, 5).data].filter((_, i) => i % 4 < 3);
+    }, shot);
+  };
+  const apart = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  const lose = (away: number) => page.evaluate(async (away) => {
+    const gl = window.__earth!.engine.renderer.getContext();
+    const chip = gl.getExtension('WEBGL_lose_context')!;
+    chip.loseContext();
+    await new Promise((r) => setTimeout(r, away));
+    const said = document.getElementById('l-stage')!.innerText;
+    chip.restoreContext();
+    return said;
+  }, away);
+  const shown = () => page.waitForFunction(() => document.getElementById('loading')!.classList.contains('done') && window.__earth!.engine.world?.terrain.settled, null, { timeout: 60_000 });
+  const quiet = async () => {
+    await shown();
+    await page.waitForTimeout(3500);
+  };
+  await page.addStyleTag({ content: '#ui { opacity: 0 }' });
+  for (const [name, lat, lon, range, tilt] of [['orbit', 0, 85, 1.75e7, 0], ['mountains', 0.9, 77.2, 60_000, 55], ['ground', 1.4, 78, 300, 78]] as const) {
+    await goTo(page, { seed: 'meridian', lat, lon, range, tilt }, 30_000);
+    await quiet();
+    const before = await squares();
+    if (process.argv[3]) await page.screenshot({ path: `${process.argv[3]}/${name}-before.png` });
+    const was = await state();
+    const said = await lose(700);
+    await quiet();
+    if (process.argv[3]) await page.screenshot({ path: `${process.argv[3]}/${name}-after.png` });
+    const now = await state();
+    const off = apart(before, await squares());
+    check(`${name}: the same view comes back when the graphics chip does`, off < 12 && Math.abs(now.lat - was.lat) < 1e-6 && Math.abs(now.range / was.range - 1) < 1e-3, `off by ${off} of 255; meanwhile: ${said}`);
+  }
+  const textures = (await state()).gpuTextures;
+  await lose(50);
+  await quiet();
+  const again = (await state()).gpuTextures;
+  check('nothing piles up from one loss to the next', Math.abs(again - textures) < textures * 0.1, `${textures} then ${again} textures`);
+
+  // Lost while a world is being made: the new one appears, not the old.
+  await page.evaluate(() => {
+    window.__earth!.ui.setSeed('fourth world');
+    (document.getElementById('f-seed') as HTMLFormElement).requestSubmit();
+  });
+  await page.waitForTimeout(600);
+  await lose(6000);
+  await quiet();
+  check('a world made meanwhile appears', (await state()).seed === 'fourth world');
+  // Lost for good.
+  await page.evaluate(() => window.__earth!.engine.renderer.getContext().getExtension('WEBGL_lose_context')!.loseContext());
+  await page.waitForTimeout(10_500);
+  check('the page says so when the chip stays away', await page.evaluate(() => document.getElementById('loading')!.classList.contains('failed') && /Reload/.test(document.getElementById('l-stage')!.innerText)));
 }
 
 if (mode === 'ui') {
@@ -636,6 +930,24 @@ if (mode === 'clouds') {
   for (const range of [400_000, 3000, 400_000, 3000]) await see({ lat: 5.44, lon: 75.234, range, tilt: 60, heading: 60, local: 10 });
   const last = await memory();
   check('memory does not grow from visit to visit', last.textures <= first.textures * 1.15 && last.geometries <= first.geometries * 1.15, `${first.textures} then ${last.textures} textures, ${first.geometries} then ${last.geometries} shapes`);
+
+  // Where clouds meet a slope, their edge must not climb in steps as high as a block of rays.
+  const slope = await openPage(browser, 'aurora');
+  await slope.addStyleTag({ content: '#ui { opacity: 0 }' });
+  await goTo(slope, { seed: 'aurora', lat: 7.604, lon: -6.898, range: 12_000, heading: -27, tilt: 65, local: 9 }, 30_000);
+  await slope.waitForTimeout(3500);
+  const picture = (await slope.screenshot({ clip: { x: 0, y: 160, width: 1280, height: 400 } })).toString('base64');
+  const jumps = await slope.evaluate(async (picture) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob());
+    const c = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+    c.drawImage(image, 0, 0);
+    const { data } = c.getImageData(0, 0, image.width, image.height);
+    let n = 0;
+    for (let o = image.width * 4 + 1; o < data.length; o += 4) if (Math.abs(data[o] - data[o - image.width * 4]) > 40) n++;
+    return n;
+  }, picture);
+  await slope.close();
+  check('clouds end softly at a slope, not in steps', jumps < 230, `${jumps} hard jumps`);
 }
 
 if (mode === 'plants') {
@@ -765,6 +1077,8 @@ if (mode === 'touch') {
   check('a double tap flies closer', b.range < a.range * 0.8, `×${(b.range / a.range).toFixed(2)}`);
   check('the page itself never scrolls or zooms', await phone.evaluate(() => scrollX === 0 && scrollY === 0 && (visualViewport?.scale ?? 1) === 1));
   if (process.argv[3]) await phone.screenshot({ path: process.argv[3] });
+  const over = await greeting(phone);
+  check('the greeting for fingers leaves buttons and readout free in every window', over.length === 0, over.join('; '));
   await phone.close();
 }
 
@@ -908,10 +1222,11 @@ if (mode === 'water') {
   const above = await change('mirror', [0.55, 1]);
   check('and leaves the forest itself alone', above.differ < 0.01, percent(above.differ));
   await see(6.627, 131.975, 60_000, 0, 0, 10);
+  // Clouds go on building up from frame to frame, which changes a few pixels by itself, and ever fewer.
+  const before = await change(0);
   const high = await change('mirror');
-  // Clouds go on building up from frame to frame, which changes a few pixels by itself.
-  const still = await change(0);
-  check('nothing is mirrored from high up', high.differ < 0.001 + 2 * still.differ && still.differ < 0.01, `${(100 * high.differ).toFixed(2)} %, and ${(100 * still.differ).toFixed(2)} % by itself`);
+  const still = Math.max(before.differ, (await change(0)).differ);
+  check('nothing is mirrored from high up', high.differ < 0.001 + 2 * still && still < 0.01, `${(100 * high.differ).toFixed(2)} %, and ${(100 * still).toFixed(2)} % by itself`);
 
   // Tiles leave out what they do not need. Nobody may see which.
   for (const [name, lat, lon, range, tilt, local] of [['a beach', 1.635, 175.1384, 220, 60, 10], ['a river', 1.4, 78, 4000, 72, 10], ['a coast from 70 km', -2.5527, 59.1779, 70_000, 40, 10], ['the planet', 0, 150, 1.75e7, 0, 10]] as const) {

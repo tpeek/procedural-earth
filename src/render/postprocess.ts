@@ -1,5 +1,6 @@
 /** HDR scene target, light bloom, exposure and tone mapping. */
 import * as THREE from 'three';
+import { retire } from './retire';
 
 const VERT = /* glsl */ `
 out vec2 vUv;
@@ -169,5 +170,11 @@ export class PostProcess {
     this.quad.material = this.finish;
     renderer.setRenderTarget(null);
     renderer.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    for (const t of [this.target, ...this.chain]) t.dispose();
+    this.quad.geometry.dispose();
+    retire(this.down, this.up, this.finish);
   }
 }

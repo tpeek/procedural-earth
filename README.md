@@ -265,7 +265,11 @@ Some decisions worth knowing before changing things:
   edge of a square follows the camera and not the last drawing, and on crowns shade sets in over half
   a tree's height. `treeFrames.ts` decides where the squares lie and when one is out of date.
 - **Rivers and destinations live in warped space.** Atlas positions are not ground positions;
-  use `Terrain.unwarp()` to convert.
+  use `Terrain.unwarp()` to convert. `places.ts` then finds the ground that is meant: a lake is
+  looked at from its nearest shore, across the water, and an island from as far as its size asks for.
+- **The graphics chip can go away.** Browsers take it back, above all from pages in the background,
+  and everything on it is lost. `Engine` then drops all of it and builds the world again from the
+  atlas. So whatever is drawn once and kept must be made by `World` or by `Engine.equip()`.
 - **Changing generation changes every world.** Bump `GENERATOR_VERSION` in
   `src/world/config.ts` when published links should stop pretending to match.
 - **Change ground, noise and colours in both places.** Each reference in the table above must
@@ -280,11 +284,13 @@ Some decisions worth knowing before changing things:
 ```bash
 npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, rivers, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, climate, hours and places of fog, distances to the shore, waves, mipmaps, loading order, worker pool, deleting shaders, navigation, links
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
+npm run check -- controls      # keys let go late, other keyboards, stray fingers, Escape, long names, the address while loading
+npm run check -- recover       # the planet comes back after the browser takes the graphics chip away
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
 npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees
 npm run check -- plants        # grass, stones and shrubs where they belong, moving in the wind, without piling up memory
-npm run check -- clouds        # near clouds match far ones, stay behind trees, leave no trails, part around a resting camera
+npm run check -- clouds        # near clouds match far ones, stay behind trees, end softly at slopes, leave no trails, part around a resting camera
 npm run check -- weather       # fog at dawn and not at noon, haze by climate, rain and snow under thick cloud only
 npm run check -- water         # waves break on open beaches only, rivers mirror the woods beside them, every version of the ground shader draws the same
 npm run check -- soak          # accelerated discovery; watches memory and clearance

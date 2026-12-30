@@ -35,7 +35,8 @@ export function clearRetired(gl: WebGL2RenderingContext, now: number): void {
   if (!retired.length) return;
   const materials = retired;
   retired = [];
-  const marker = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  // Chrome still hands out markers when the chip is gone. No one would ever reach them.
+  const marker = gl.isContextLost() ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
   if (marker) waiting.push({ marker, since: now, materials });
   else for (const m of materials) m.dispose();
 }

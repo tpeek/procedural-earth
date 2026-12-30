@@ -59,8 +59,8 @@ since. Every step now has a time limit and says which one got stuck. `npm run ch
 too: Chrome had started but had no process for a page, so the site was never loaded. *Start:* `openPage()` and
 the calls of `newPage()` in `scripts/`, which wait forever; give them a limit and start Chrome again.
 
-Small: nothing handles a lost graphics context (`webglcontextlost`), which phones cause when a page
-sits in the background. The pictures of the trees would have to be taken again.
+Small: whether a real phone gives the graphics chip back as browsers on a computer do is not checked. The page then
+rebuilds the planet from its atlas, which stays in memory (`lose()` and `recover()` in `engine.ts`).
 
 Small: rivers under polar ice show as a dark green stripe (74.359, −34.391, from 8 km), because rivers and
 lakes do not freeze. *Start:* `isSeaIce()` and `frozenSea` in `surface.ts`, which freeze only the sea, with the

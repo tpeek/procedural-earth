@@ -3,7 +3,8 @@ import './ui/style.css';
 import { Engine } from './app/engine';
 import { suggestQuality, type QualityLevel } from './app/quality';
 import { recall, remember } from './app/storage';
-import { decodeView, encodeView } from './app/urlState';
+import type { World } from './app/world';
+import { decodeView, encodeView, encodeWorld } from './app/urlState';
 import { dirToLatLon } from './core/geo';
 import { dot, scale, length } from './core/math';
 import { latLonToDir } from './core/geo';
@@ -40,6 +41,8 @@ const ui = new Interface(root, {
   },
   newWorld: (s) => {
     ui.toggleSettings(false);
+    // Until the new world has a view of its own, its name is all that a link to it needs.
+    history.replaceState(null, '', encodeWorld(s));
     void openWorld(s, null, null);
   },
   localTime: (h) => engine.clock.setLocal(engine.nav?.state.lon ?? 0, h),
@@ -48,10 +51,10 @@ const ui = new Interface(root, {
   daylight: (on) => (daylight = on),
   quality: (q) => {
     remember('quality', q);
-    const was = discovery?.active;
+    const touring = discovery?.active;
     engine.setQuality(q);
     connectWorld();
-    if (was) discovery?.start();
+    if (touring) toggleDiscovery();
   },
   welcomed: () => remember('welcomed', 'yes'),
   adaptive: (on) => {
@@ -126,7 +129,7 @@ async function share(): Promise<void> {
 
 function writeUrl(): void {
   const nav = engine.nav;
-  if (nav) history.replaceState(null, '', encodeView(seed, nav.state, engine.clock.hours));
+  if (nav && !opening) history.replaceState(null, '', encodeView(seed, nav.state, engine.clock.hours));
 }
 
 function connectWorld(): void {
@@ -156,6 +159,7 @@ function openingView(pois: PointOfInterest[]): CameraState {
 
 async function openWorld(nextSeed: string, camera: CameraState | null, hours: number | null): Promise<void> {
   stopDiscovery();
+  opening = true;
   seed = nextSeed;
   canvas.classList.remove('shown');
   ui.setSeed(seed);
@@ -169,19 +173,50 @@ async function openWorld(nextSeed: string, camera: CameraState | null, hours: nu
     if (hours !== null) engine.clock.hours = hours;
     else engine.clock.setLocal(world.nav.state.lon, 9.6);
     connectWorld();
-    ui.loading(seed, 'Drawing the surface', 0.95);
-    awaitingFirstView = true;
-    firstViewWait = 0;
+    awaitView();
   } catch (err) {
     ui.fail('This world could not be created', err instanceof Error ? err.message : String(err));
   }
 }
 
+/** Keeps the planet hidden until it is worth looking at. */
+function awaitView(): void {
+  ui.loading(seed, 'Drawing the surface', 0.95);
+  awaitingFirstView = true;
+  firstViewWait = 0;
+}
+
+/** How long the graphics chip may stay away before the page asks for help. */
+const PATIENCE_MS = 10_000;
+let patience = 0;
+let touring = false;
+
+function pictureLost(): void {
+  touring = !!discovery?.active;
+  stopDiscovery();
+  input.nav = discovery = null;
+  canvas.classList.remove('shown');
+  // While a world is being made, its progress is the better message.
+  if (!opening) ui.loading(seed, 'Waiting for the graphics chip', 0.95);
+  patience = window.setTimeout(() => ui.fail('The planet cannot be drawn', 'The browser has stopped this page from using the graphics chip. Reload the page to come back to this view.'), PATIENCE_MS);
+}
+
+function pictureRestored(): void {
+  clearTimeout(patience);
+  if (!engine.world) return;
+  connectWorld();
+  if (touring) toggleDiscovery();
+  awaitView();
+}
+
+/** From the wish for a new world until it is on the screen. */
+let opening = false;
 let awaitingFirstView = false;
 let firstViewWait = 0;
 let uiClock = 0;
 let probeClock = 0;
-let probing = false;
+/** The world that still owes an answer. One that was replaced never gives it. */
+let probing: World | null = null;
 let statsClock = 0;
 let biome = '';
 let elevation: number | null = null;
@@ -193,7 +228,7 @@ function frame(dt: number): void {
   // Wait briefly for detail, then show what there is and let it sharpen in view.
   if (awaitingFirstView && world.terrain.ready) firstViewWait += dt;
   if (awaitingFirstView && world.terrain.ready && (world.terrain.stats.pending < 6 || firstViewWait > 1.5)) {
-    awaitingFirstView = false;
+    awaitingFirstView = opening = false;
     nav.snap();
     canvas.classList.add('shown');
     ui.loaded();
@@ -212,12 +247,12 @@ function frame(dt: number): void {
       heading: nav.state.heading, localHours: engine.clock.localHours(nav.state.lon),
     });
   }
-  if (probeClock > 0.3 && !probing) {
+  if (probeClock > 0.3 && probing !== world) {
     probeClock = 0;
-    probing = true;
+    probing = world;
     const spacing = Math.min(20_000, Math.max(2, nav.state.range / 800));
     void world.pool.probe(latLonToDir(nav.state.lat, nav.state.lon), spacing).then((r) => {
-      probing = false;
+      probing = null;
       biome = r.biome;
       elevation = r.wet && r.waterLevel <= 0.01 ? null : r.elevation;
     });
@@ -232,7 +267,7 @@ function frame(dt: number): void {
 
 setInterval(() => {
   // Keep the address current, but never while a flight would make it a blur.
-  if (engine?.nav && !engine.nav.flight && !awaitingFirstView && !document.hidden) writeUrl();
+  if (engine?.nav && !engine.nav.flight && !document.hidden) writeUrl();
 }, 1500);
 
 let input: InputController;
@@ -260,6 +295,8 @@ try {
     },
   });
   engine.onFrame = frame;
+  engine.onLost = pictureLost;
+  engine.onRestored = pictureRestored;
   engine.start();
   const shared = decodeView(location.hash);
   void openWorld(shared?.seed ?? DEFAULT_SEED, shared?.camera ?? null, shared?.hours ?? null);

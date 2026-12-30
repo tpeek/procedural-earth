@@ -9,6 +9,16 @@ export interface SharedView {
 
 const DEG = 180 / Math.PI;
 
+/** Most letters in the name of a world. Many emoji count as two. */
+export const LONGEST_NAME = 64;
+
+/** Cuts a name to length, but never through the middle of an emoji. Half of one cannot be written into
+ *  a link, which would then lead to another world. */
+export function clipName(name: string): string {
+  const cut = name.slice(0, LONGEST_NAME);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
 export function encodeView(seed: string, c: CameraState, hours: number): string {
   // Enough digits that rounding moves the view by less than a pixel at any range.
   const digits = Math.min(7, Math.max(2, Math.ceil(8 - Math.log10(c.range))));
@@ -21,6 +31,9 @@ export function encodeView(seed: string, c: CameraState, hours: number): string 
   p.set('hour', hours.toFixed(2));
   return `#${p.toString().replace(/%2C/g, ',')}`;
 }
+
+/** A link to a world as a whole. */
+export const encodeWorld = (seed: string): string => `#${new URLSearchParams({ seed })}`;
 
 const num = (v: string | null | undefined): number | null => {
   if (v === null || v === undefined || v.trim() === '') return null;
@@ -41,5 +54,5 @@ export function decodeView(hash: string): SharedView | null {
       ? { lat: lat / DEG, lon: lon / DEG, range, heading: (num(p.get('heading')) ?? 0) / DEG, tilt: (num(p.get('tilt')) ?? 0) / DEG }
       : null;
   const h = num(p.get('hour'));
-  return { seed: seed.slice(0, 64), camera, hours: h !== null && h >= 0 && h < 24.001 ? h % 24 : null };
+  return { seed: clipName(seed), camera, hours: h !== null && h >= 0 && h < 24.001 ? h % 24 : null };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeView, encodeView } from '../src/app/urlState';
+import { clipName, decodeView, encodeView, encodeWorld } from '../src/app/urlState';
 import { PlanetClock } from '../src/app/time';
 import { dirToFace, FACES, faceToDir } from '../src/core/cubeSphere';
 import { dirToLatLon, enuBasis, latLonToDir } from '../src/core/geo';
@@ -61,6 +61,18 @@ describe('shared links', () => {
     expect(decodeView('#seed=x&at=10,20&range=-5')!.camera).toBeNull();
     expect(decodeView('#seed=x&at=100,20&range=5')!.camera).toBeNull();
     expect(decodeView('#seed=x&hour=99')!.hours).toBeNull();
+  });
+
+  it('leads to the same world, however long its name and whatever it is made of', () => {
+    const c = { lat: 0, lon: 0, range: 1e6, heading: 0, tilt: 0 };
+    for (const name of ['short', 'n'.repeat(80), `x${'🌍'.repeat(40)}`, '🌍'.repeat(40), `${'n'.repeat(63)}🌍`]) {
+      const first = decodeView(`#${new URLSearchParams({ seed: name })}`)!.seed;
+      expect(first).toBe(clipName(name));
+      expect(name.startsWith(first)).toBe(true);
+      expect(first.length).toBeGreaterThanOrEqual(Math.min(name.length, 63));
+      expect(first.length).toBeLessThanOrEqual(64);
+      for (const link of [encodeWorld(first), encodeView(first, c, 0)]) expect(decodeView(link)!.seed).toBe(first);
+    }
   });
 });
 
