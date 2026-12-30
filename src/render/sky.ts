@@ -2,8 +2,7 @@
 import * as THREE from 'three';
 import { Rng } from '../core/rng';
 import { ATMOSPHERE_GLSL } from './atmosphere';
-import type { ViewUniforms } from './clouds';
-import type { Globals } from './globals';
+import type { Globals, ViewUniforms } from './globals';
 import { retire } from './retire';
 
 const FAR_Z = /* glsl */ `
@@ -92,7 +91,8 @@ export class Sky {
       glslVersion: THREE.GLSL3, vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, uniforms: { ...globals, ...view },
       transparent: true, depthWrite: false, depthTest: true,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.SrcAlphaFactor,
-      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      // Leaves behind in alpha which share of a pixel is solid ground. The clouds ask for it.
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor,
     }));
     this.dome.frustumCulled = false;
     this.dome.renderOrder = 10;

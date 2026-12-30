@@ -3,8 +3,9 @@ import * as THREE from 'three';
 import { dot, length, scale, smoothstep, type Vec3 } from '../core/math';
 import { computePose, type CameraState } from '../nav/cameraModel';
 import type { Navigator } from '../nav/navigator';
-import type { ViewUniforms } from '../render/clouds';
-import { createGlobals } from '../render/globals';
+import { createBillowTexture } from '../render/clouds/billows';
+import { CloudVolume } from '../render/clouds/volume';
+import { createGlobals, type ViewUniforms } from '../render/globals';
 import { createNoiseTexture } from '../render/noiseTexture';
 import { PostProcess } from '../render/postprocess';
 import { clearRetired } from '../render/retire';
@@ -52,7 +53,8 @@ export class Engine {
     uLogFC: { value: 2 / (Math.log(FAR + 1) / Math.LN2) },
   };
   private readonly camera = new THREE.PerspectiveCamera(38, 1, NEAR, FAR);
-  private readonly post: PostProcess;
+  readonly post: PostProcess;
+  readonly volume: CloudVolume;
   private readonly art: { [K in keyof Flora]: PlantArt | null } = { trees: null, undergrowth: null };
   private last = 0;
   private generation = 0;
@@ -81,6 +83,8 @@ export class Engine {
     this.renderer.info.autoReset = false;
     this.post = new PostProcess();
     this.globals.uNoise.value = createNoiseTexture();
+    this.globals.uBillows.value = createBillowTexture();
+    this.volume = new CloudVolume(this.globals, this.view);
     this.camera.matrixAutoUpdate = false;
     this.camera.matrixWorldAutoUpdate = false;
     this.resize();
@@ -149,6 +153,8 @@ export class Engine {
     const height = Math.max(2, Math.round(h * this.pixelRatio));
     this.renderer.setSize(width, height, false);
     this.post.setSize(width, height, samplesFor(q.msaa, density));
+    // About as large to the eye on a dense screen as on others, which saves many rays there.
+    this.volume.setSize(width, height, { ...q.clouds, coarse: Math.max(q.clouds.coarse, Math.min(3, Math.round(q.clouds.coarse * this.pixelRatio))) });
   }
 
   private viewPoint(eye: Vec3, look: Vec3, up: Vec3, right: Vec3, tan: number, aspect: number): ViewPoint {
@@ -221,14 +227,17 @@ export class Engine {
     g.uPixelAngle.value = (2 * nav.lens.tanHalfFov) / this.post.target.height;
     g.uTime.value = (g.uTime.value + dt) % 3600;
     const drift = this.clock.elapsed / world.radius;
-    g.uCloudSpin.value.set(drift * 9, drift * 21);
+    g.uCloudSpin.value.set(Math.cos(drift * 9), Math.sin(drift * 9), Math.cos(drift * 21), Math.sin(drift * 21));
     g.uCloudPhase.value = (this.clock.elapsed / 90_000) % 64;
     this.cloudFade += ((this.cloudsVisible ? 1 : 0) - this.cloudFade) * Math.min(1, dt * 4);
     if (this.cloudFade < 0.002) this.cloudFade = 0;
     g.uCloudAmount.value = this.cloudFade;
     // Overcast breaks up on the way down, so descending rarely ends in blank white.
-    g.uCloudThin.value = 0.62 * smoothstep(1.8e5, 3e4, altitude);
-    world.clouds.update(altitude / 1000, this.cloudFade > 0);
+    g.uCloudThin.value = 0.4 * smoothstep(1.8e5, 3e4, altitude);
+    // The volume appears in front of the sheet before that goes, or the ground would show through.
+    const near = this.cloudFade * smoothstep(1.7e5, 1.2e5, altitude);
+    g.uCloudSolid.value = smoothstep(1.7e5, 1.2e5, altitude);
+    world.clouds.update(altitude / 1000, this.cloudFade > 0, smoothstep(9e4, 1.2e5, altitude), near > 0);
 
     const a = -(this.clock.hours / 24) * 2 * Math.PI;
     world.sky.skyRotation.value.set(Math.cos(a), 0, Math.sin(a), 0, 1, 0, -Math.sin(a), 0, Math.cos(a));
@@ -255,9 +264,21 @@ export class Engine {
     const casters = [...world.forest.casters, ...world.undergrowth.casters];
     world.treeShadows.update(eye, ground, sun, casters, world.forest.changes + world.undergrowth.changes, world.shadows.drawn > drawn, dt);
 
-    this.renderer.setRenderTarget(this.post.target);
+    const picture = this.post.target;
+    // Once at the start as well: shaders take a while to compile, which nobody notices then.
+    const clouded = near > 0 || !this.volume.rehearsed;
+    picture.resolveDepthBuffer = clouded;
+    this.renderer.setRenderTarget(picture);
     this.renderer.render(world.scene, cam);
-    this.post.render(this.renderer);
+    if (clouded) {
+      this.volume.render(this.renderer, picture, eye, nav.state.range, cam, near, dt);
+      if (world.clouds.over.visible) {
+        this.renderer.autoClear = false;
+        this.renderer.render(world.clouds.over, cam);
+        this.renderer.autoClear = true;
+      }
+    } else this.volume.reset();
+    this.post.render(this.renderer, near > 0 ? this.volume.target : picture);
     clearRetired(this.renderer.getContext() as WebGL2RenderingContext, performance.now());
   }
 

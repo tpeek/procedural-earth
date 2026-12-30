@@ -94,7 +94,8 @@ seed ─▶ atlas worker ─▶ Atlas ─▶ tile workers ─▶ TileData ─▶
 | `src/world/atlas` | Stage 1: tectonics, hydrology, climate |
 | `src/terrain` | Choosing, loading, fading and recycling tiles |
 | `src/workers` | Worker entry points and their message types |
-| `src/render` | Materials, atmosphere, clouds, stars, exposure |
+| `src/render` | Materials, atmosphere, stars, exposure |
+| `src/render/clouds` | The weather map, the shape of clouds, and drawing them as sheets from afar and as a volume from close by |
 | `src/render/trees` | Models of five kinds of tree, pictures of them, and drawing the woods |
 | `src/render/cover` | What covers the ground near the eye: grass, stones, and the models of shrubs, ferns and rocks |
 | `src/nav` | Camera, input, flights, discovery mode |
@@ -122,6 +123,16 @@ Some decisions worth knowing before changing things:
   so a lost download no longer keeps the page waiting. If none can start, the page says so.
 - **Precision.** The camera is always at the origin. Tiles store 32-bit offsets from a
   64-bit centre, and depth is a reversed float buffer (logarithmic where unsupported).
+- **One shape for all clouds.** `shape.ts` says how thick the cloud is at any place, from the weather
+  map and two kinds of noise. The sheet seen from orbit, the volume seen from nearby and the shadows
+  on the ground all ask it, so a cloud stays where it is on the way down. Between 170 and 90 km up
+  the volume takes over from the sheet.
+- **A quarter of the clouds per frame.** `volume.ts` follows rays at half resolution, and only one in
+  four of those per frame. The rest comes from earlier frames, moved along with the camera and the
+  wind. Anything that changes there has to be looked at in motion, not only in a still picture:
+  mistakes show as trails, or as cloud in front of branches. `npm run check -- clouds` looks for both.
+- **Clouds part.** A camera that comes to rest inside a cloud would see nothing, so the cloud thins out
+  up to the place it looks at, within two and a half seconds.
 - **No cracks or pops.** Shared edges are sampled at bit-identical points. Each tile also
   carries its parent's shape and texture and blends toward them with distance. A parent
   stays on screen until all of its visible children are ready.
@@ -209,19 +220,20 @@ Some decisions worth knowing before changing things:
 ## Tests and tools
 
 ```bash
-npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, undergrowth, grass, shadows, lakes and salt flats, mipmaps, loading order, worker pool, deleting shaders, navigation, links
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, mipmaps, loading order, worker pool, deleting shaders, navigation, links
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
 npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees
 npm run check -- plants        # grass, stones and shrubs where they belong, moving in the wind, without piling up memory
+npm run check -- clouds        # near clouds match far ones, stay behind trees, leave no trails, part around a resting camera
 npm run check -- soak          # accelerated discovery; watches memory and clearance
 npm run check -- touch         # real multi-touch events on a phone-sized page (Chrome only)
 npm run same-world             # is it the same planet in three browsers, in WebAssembly and in TypeScript?
 npm run shots -- out meridian "peak:@summit/1,22000,68"    # screenshots of named places
 npm run maps -- meridian       # diagnostic maps of the atlas
 npm run bench                  # atlas and tile generation times, WebAssembly against TypeScript
-npm run profile                # frame cost with clouds, shadows and terrain switched off
+npm run profile                # frame cost with cloud sheets, near clouds, shadows and terrain switched off
 ```
 
 `check`, `shots` and `profile` drive an installed Google Chrome. Start the server first with
@@ -353,6 +365,20 @@ turns (Chrome, High, 1280 × 800, on battery in Low Power Mode while other progr
 Neither version held 60 frames a second in these views in that mode. On mains power this has not been
 measured yet.
 
+Clouds with depth make a frame up to 2.4 ms longer, most of all from close above them. Whole frames,
+the version with two flat sheets of cloud against this one (Chrome, High, 1280 × 800, on mains power):
+
+| View | Before | With volume |
+| --- | --- | --- |
+| Beside a cloud bank, 2.3 km up | 14.8 ms | 17.2 ms |
+| Above broken clouds, 10 km up | 13.5 ms | 13.4 ms |
+| Plain with clouds in the sky | 16.4 ms | 17.5 ms |
+| Straight down from 100 km | 8.5 ms | 10.0 ms |
+
+With the governor on, as visitors have it, both versions ran at 59 to 60 frames a second in the first
+three views, and at 46 to 60 on a high-density screen. In Low Power Mode the first view takes 26 ms
+instead of 23.
+
 ## Current limitations
 
 - **Plants repeat.** Every kind of tree, shrub and rock has two shapes, turned, stretched and scaled.
@@ -363,8 +389,10 @@ measured yet.
   do not match every branch. During a fast descent they follow new trees with a delay of up to a tenth
   of a second. They fade out with the trees, on High between about 1 and 2.5 km, where a pattern
   darkens the floor of a forest instead. Neither trees nor mountains throw shadows on clouds or haze.
-- **Clouds are two thin decks**, convincing from above and plain from below. Passing through
-  one is a fade, not a volume. There is no rain or ground fog.
+- **Clouds** have depth below about 170 km. The high veils stay a thin sheet at every height. On the
+  way down between 170 and 120 km, soft edges turn firm and small gaps can close. All low clouds are
+  heaps of one kind: there are no thunderheads, no rain and no ground fog. In fast flight their
+  edges are a little softer.
 - **Rivers** run in real valleys, but long reaches are straight and equally wide. No waterfalls or
   braids. Diagonal banks can show a dotted dark line from close by.
 - **Dry hills** can still show a faint star of gullies here and there from about 200 km up.

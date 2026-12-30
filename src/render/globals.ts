@@ -3,6 +3,15 @@ import * as THREE from 'three';
 import { MAX_SHADOW_MAPS } from '../terrain/shadowFrames';
 import { SQUARES } from './trees/treeFrames';
 
+/** The camera, for passes that cover the whole picture. */
+export interface ViewUniforms {
+  [key: string]: THREE.IUniform;
+  uInvProj: THREE.IUniform<THREE.Matrix4>;
+  uCamRot: THREE.IUniform<THREE.Matrix3>;
+  uViewProj: THREE.IUniform<THREE.Matrix4>;
+  uLogFC: THREE.IUniform<number>;
+}
+
 export interface Globals {
   [key: string]: THREE.IUniform;
   /** Ground and atmosphere-top radii, km. */
@@ -17,18 +26,21 @@ export interface Globals {
   uPixelAngle: THREE.IUniform<number>;
   /** Seconds, wrapped; drives waves. */
   uTime: THREE.IUniform<number>;
-  /** Radians each cloud deck has drifted. */
-  uCloudSpin: THREE.IUniform<THREE.Vector2>;
+  /** How far the low and the high clouds have drifted: cosine and sine of each angle. */
+  uCloudSpin: THREE.IUniform<THREE.Vector4>;
   /** Slow cloud evolution phase. */
   uCloudPhase: THREE.IUniform<number>;
   uCloudAmount: THREE.IUniform<number>;
   /** Cover removed near the ground, 0..1. */
   uCloudThin: THREE.IUniform<number>;
+  /** 0 while low clouds are a blurred sheet, 1 once they have firm edges. */
+  uCloudSolid: THREE.IUniform<number>;
   uTransmittance: THREE.IUniform<THREE.Texture | null>;
   uMultiScatter: THREE.IUniform<THREE.Texture | null>;
   uIrradiance: THREE.IUniform<THREE.Texture | null>;
   uCloudMap: THREE.IUniform<THREE.Texture | null>;
   uNoise: THREE.IUniform<THREE.Texture | null>;
+  uBillows: THREE.IUniform<THREE.Texture | null>;
   /** Shadows of mountains; see `shadows.ts`. */
   uShade: THREE.IUniform<THREE.Texture | null>;
   uShadeMaps: THREE.IUniform<number>;
@@ -70,15 +82,17 @@ export function createGlobals(radius: number): Globals {
     uCamH: { value: 10000 },
     uPixelAngle: { value: 0.001 },
     uTime: { value: 0 },
-    uCloudSpin: { value: new THREE.Vector2() },
+    uCloudSpin: { value: new THREE.Vector4(1, 0, 1, 0) },
     uCloudPhase: { value: 0 },
     uCloudAmount: { value: 1 },
     uCloudThin: { value: 0 },
+    uCloudSolid: { value: 0 },
     uTransmittance: { value: null },
     uMultiScatter: { value: null },
     uIrradiance: { value: null },
     uCloudMap: { value: null },
     uNoise: { value: null },
+    uBillows: { value: null },
     uShade: { value: null },
     uShadeMaps: { value: 0 },
     uShadeStrength: { value: 1 },

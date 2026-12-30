@@ -4,7 +4,7 @@ import { goTo, openBrowser, openPage } from './browser';
 
 const browser = await openBrowser();
 const page = await openPage(browser, 'meridian');
-for (const [name, lat, lon, range, tilt] of [['orbit', 0, 85, 1.75e7, 0], ['region', -10, 85, 2.5e6, 0], ['valley', 1.4, 78, 4000, 72]] as const) {
+for (const [name, lat, lon, range, tilt] of [['orbit', 0, 85, 1.75e7, 0], ['region', -10, 85, 2.5e6, 0], ['valley', 1.4, 78, 4000, 72], ['clouds', 3.875, 156.625, 9000, 75]] as const) {
   await goTo(page, { seed: 'meridian', lat, lon, range, tilt }, 25_000);
   const r = await page.evaluate(() => {
     const e = window.__earth!.engine;
@@ -44,8 +44,18 @@ for (const [name, lat, lon, range, tilt] of [['orbit', 0, 85, 1.75e7, 0], ['regi
     // Layers are re-hidden every frame because the engine sets their visibility itself.
     const clouds = w.clouds;
     const update = clouds.update.bind(clouds);
-    clouds.update = () => { clouds.low.visible = clouds.high.visible = false; };
-    out['without cloud layers'] = time();
+    clouds.update = (km, visible, _low, volume) => {
+      update(km, visible, 0, volume);
+      clouds.high.visible = clouds.over.visible = false;
+    };
+    // The volume is drawn below 170 km, by tracing rays. Without it the picture goes out as it is.
+    const { volume } = e;
+    const trace = volume.render.bind(volume);
+    const develop = e.post.render.bind(e.post);
+    out['without cloud sheets'] = time();
+    volume.render = () => {};
+    e.post.render = (renderer) => develop(renderer);
+    out['…or the volume'] = time();
     e.cloudsVisible = false;
     (e as unknown as { cloudFade: number }).cloudFade = 0;
     out['…or cloud shadows'] = time();
@@ -56,6 +66,8 @@ for (const [name, lat, lon, range, tilt] of [['orbit', 0, 85, 1.75e7, 0], ['regi
     e.cloudsVisible = true;
     (e as unknown as { cloudFade: number }).cloudFade = 1;
     clouds.update = update;
+    volume.render = trace;
+    e.post.render = develop;
     const t0 = performance.now();
     for (let i = 0; i < 20; i++) e.step(0);
     out['script only'] = +((performance.now() - t0) / 20).toFixed(1);

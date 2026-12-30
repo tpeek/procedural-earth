@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { VARIANTS } from '../../world/trees';
 import { ATMOSPHERE_GLSL } from '../atmosphere';
-import { CLOUD_GLSL } from '../clouds';
+import { CLOUD_GLSL } from '../clouds/shape';
 import type { Globals } from '../globals';
 import { DAYLIGHT_GLSL } from '../light';
 import { SHADOW_GLSL } from '../shadows';
@@ -103,7 +103,8 @@ void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
   vStone = step(${(plants.stoneFrom - 0.5).toFixed(1)}, kindOf());
   vTint = pow(aLook.rgb, vec3(2.2));
   vUp = up;
-  daylight(up, altKm, dot(up, uSunDir), 60.0, vSun, vSky);
+  float muS = dot(up, uSunDir);
+  daylight(cloudShade(up, altKm, muS, 60.0), altKm, muS, vSun, vSky);
   float dist = length(rel);
   vSun *= sunShare(rel, 0.6 * aPlace.w, dist * 0.001);
   vec3 v = rel / dist;
@@ -338,6 +339,9 @@ export function createTreeMaterials(plants: PlantKinds, globals: Globals, uLogFC
   const uNear = { value: new THREE.Vector2() };
   const common = {
     glslVersion: THREE.GLSL3, side: THREE.DoubleSide, alphaToCoverage: coverage, defines: coverage ? { COVERAGE: 1 } : {},
+    // Alpha decides how much of a pixel a leaf covers, but must not end up in the picture. There it
+    // tells the clouds which share of a pixel is solid.
+    ...(coverage ? { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.ZeroFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor } : {}),
   } as const;
   const model = new THREE.ShaderMaterial({
     ...common, vertexShader: modelVertex(plants), fragmentShader: MODEL_FRAGMENT, uniforms: { ...globals, uLogFC, uNear, uTwigs: { value: art.twigs } },

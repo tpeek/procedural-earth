@@ -2,7 +2,7 @@
  *  rules out depth fighting between a separate ocean mesh and the ground. */
 import * as THREE from 'three';
 import { ATMOSPHERE_GLSL } from './atmosphere';
-import { CLOUD_GLSL } from './clouds';
+import { CLOUD_GLSL } from './clouds/shape';
 import { KEPT_GLSL } from './cover/plots';
 import type { Globals } from './globals';
 import { DAYLIGHT_GLSL } from './light';
@@ -11,7 +11,10 @@ import { SHADOW_GLSL } from './shadows';
 import { TREE_SHADOW_GLSL } from './trees/treeShade';
 
 const VERTEX = ATMOSPHERE_GLSL + /* glsl */ `
-uniform int uAirSteps;
+precision highp sampler3D;
+uniform sampler3D uNoise;
+uniform float uPixelAngle;
+${CLOUD_GLSL}${DAYLIGHT_GLSL}uniform int uAirSteps;
 in vec3 aMorph;
 in vec2 aUv;
 uniform vec3 uTileCenter;
@@ -23,6 +26,8 @@ out vec3 vPlanet;
 out vec2 vUv;
 out vec3 vAirLight;
 out vec3 vAirClear;
+out vec4 vCloudPlace;
+out vec3 vCloudRest;
 #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
 out float vFragDepth;
 #endif
@@ -38,6 +43,12 @@ void main() {
   float dist = length(vRel);
   vec3 v = vRel / dist;
   marchAir(uCamH, dot(uCamUp, v), dot(uCamUp, uSunDir), dot(v, uSunDir), dist * 0.001, uAirSteps, vAirLight, vAirClear);
+  // So do whole groups of clouds, as long as the camera is near enough.
+  vCloudPlace = vec4(0.0);
+  vCloudRest = vec3(0.0);
+  vec3 up = normalize(vPlanet);
+  float muS = dot(up, uSunDir);
+  if (uCloudSolid >= 1.0 && uCloudAmount > 0.0 && muS > -0.02) cloudShadeBroad(up, max(0.0, length(vPlanet) * 0.001 - uRg), muS, dist * uPixelAngle, vCloudPlace, vCloudRest);
   vUv = aUv;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * vRel, 1.0);
 #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
@@ -71,6 +82,8 @@ in vec3 vPlanet;
 in vec2 vUv;
 in vec3 vAirLight;
 in vec3 vAirClear;
+in vec4 vCloudPlace;
+in vec3 vCloudRest;
 out vec4 outColor;
 
 /** Noise at wavelength lambda metres: value in x, gradient in yzw. */
@@ -167,7 +180,9 @@ void main() {
   float water = clamp(0.5 - shore / edge, 0.0, 1.0);
 
   vec3 sun, sky;
-  daylight(up, altKm, muS, px, sun, sky);
+  float share = 1.0;
+  if (muS > 0.0 && uCloudAmount > 0.0) share = uCloudSolid >= 1.0 ? cloudShadeFine(vCloudPlace, vCloudRest, px) : cloudShade(up, altKm, muS, px);
+  daylight(share, altKm, muS, sun, sky);
   sun *= sunShare(vRel, 0.0, px);
   vec2 trees = treeShare(vRel, px, 0.0);
   vec3 throughLeaves = sun * (1.0 - trees.x) * LEAF_LIGHT;

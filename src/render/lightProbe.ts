@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { cross, length, scale, type Vec3 } from '../core/math';
 import { ATMOSPHERE_GLSL } from './atmosphere';
-import { CLOUD_GLSL } from './clouds';
+import { CLOUD_GLSL } from './clouds/shape';
 import type { Globals } from './globals';
 import { DAYLIGHT_GLSL } from './light';
 import { retire } from './retire';
@@ -46,7 +46,8 @@ layout(location = 1) out vec4 outSky;
 void main() {
   vec3 up = normalize(uCamUp * (uRg + uGroundKm) + (uX * vAt.x + uY * vAt.y) * ${(REACH / 1000).toFixed(3)});
   vec3 sun, sky;
-  daylight(up, uGroundKm, dot(up, uSunDir), 1.0, sun, sky);
+  float muS = dot(up, uSunDir);
+  daylight(cloudShade(up, uGroundKm, muS, 1.0), uGroundKm, muS, sun, sky);
   outSun = vec4(sun, 1.0);
   outSky = vec4(sky, 1.0);
 }`;

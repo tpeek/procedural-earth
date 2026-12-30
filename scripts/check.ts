@@ -1,5 +1,5 @@
 /** Browser checks against a running dev or preview server.
- *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | touch | soak   (each takes about a minute)
+ *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | clouds | touch | soak   (each takes about a minute)
  *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
  *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
@@ -470,6 +470,171 @@ if (mode === 'shadows') {
     });
     check(`the shadows of ${name} are where their crowns hide the sun`, r.missing < 0.06 * r.dark && r.extra < 0.01 * r.lit && r.dark > 200, `${r.dark} spots in shadow, ${r.missing} of them wrongly lit; ${r.lit} in sunlight, ${r.extra} of them wrongly dark`);
   }
+}
+
+if (mode === 'clouds') {
+  // Each picture is taken three ways: with clouds as a volume, with the same clouds as a thin
+  // sheet, and without. The high deck is left out, and shadows on the ground stay the same.
+  type Way = 'volume' | 'sheet' | 'none';
+  const compare = (ways: Way[], part: [number, number], frames = 40, solid = false) => page.evaluate(([ways, part, frames, solid]) => {
+    const e = window.__earth!.engine;
+    const clouds = e.world!.clouds;
+    const gl = e.renderer.getContext() as WebGL2RenderingContext;
+    const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+    const from = Math.floor(H * part[0]);
+    const rows = Math.floor(H * part[1]) - from;
+    e.renderer.setAnimationLoop(null);
+    const paused = e.clock.paused;
+    e.clock.paused = true;
+    const update = clouds.update.bind(clouds);
+    const render = e.post.render.bind(e.post);
+    let way: Way = 'volume';
+    clouds.update = (km, visible, low, volume) => {
+      update(km, visible, way === 'sheet' ? 1 : low, volume && way === 'volume');
+      clouds.high.visible = clouds.over.visible = false;
+      clouds.low.visible = way === 'sheet';
+    };
+    e.post.render = (renderer, source) => render(renderer, way === 'volume' ? source : e.post.target);
+    const shot = () => {
+      e.step(1e-4);
+      const px = new Uint8Array(W * rows * 4);
+      gl.readPixels(0, from, W, rows, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    for (let i = 0; i < frames; i++) e.step(1 / 60);
+    const shots = ways.map((w) => {
+      way = w;
+      return shot();
+    });
+    // The alpha of the scene tells which share of a pixel is ground or plants.
+    const scene = new Float32Array(W * rows * 4).fill(1);
+    if (solid) {
+      // Not through setRenderTarget, which binds the buffer with several samples per pixel.
+      const { __webglFramebuffer } = e.renderer.properties.get(e.post.target) as { __webglFramebuffer: WebGLFramebuffer };
+      const bound = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, __webglFramebuffer);
+      gl.readPixels(0, from, W, rows, gl.RGBA, gl.FLOAT, scene);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, bound);
+    }
+    clouds.update = update;
+    e.post.render = render;
+    e.clock.paused = paused;
+    e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
+    // For every pair of ways, the share of pixels that differ; and how well the clouds of the
+    // first two agree, as the share of cloudy pixels that are cloudy in both.
+    const differ = (a: Uint8Array, b: Uint8Array, i: number) => Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60;
+    const last = shots[shots.length - 1];
+    const counts = shots.map(() => 0);
+    let both = 0;
+    let either = 0;
+    let looked = 0;
+    for (let i = 0; i < last.length; i += 4) {
+      if (scene[i + 3] < 0.999) continue;
+      looked++;
+      const cloudy = shots.map((s) => differ(s, last, i));
+      cloudy.forEach((c, k) => (counts[k] += +c));
+      both += +(cloudy[0] && cloudy[1]);
+      either += +(cloudy[0] || cloudy[1]);
+    }
+    return { cover: counts.map((n) => n / looked), agree: both / Math.max(1, either), looked: looked / (W * rows) };
+  }, [ways, part, frames, solid] as const);
+  const percent = (v: number) => `${(100 * v).toFixed(1)} %`;
+  const see = (v: Omit<Parameters<typeof goTo>[1], 'seed'>) => goTo(page, { seed: 'meridian', ...v }, 60_000);
+  const memory = () => page.evaluate(() => ({ ...window.__earth!.engine.renderer.info.memory }));
+
+  await see({ lat: 3.607, lon: 148.711, range: 100_000, tilt: 0, heading: 0, local: 10 });
+  const above = await compare(['volume', 'sheet', 'none'], [0, 1]);
+  check('near clouds stand where the sheet for far ones has them', above.agree > 0.7 && above.cover[0] > 0.1 && above.cover[0] < 0.9, `${percent(above.cover[0])} and ${percent(above.cover[1])} of the picture, ${percent(above.agree)} the same`);
+
+  await see({ lat: -42.625, lon: -47.875, range: 2500, tilt: 89, heading: 60, local: 10 });
+  const sky = await compare(['volume', 'volume', 'none'], [0.56, 1]);
+  check('clouds stand in the sky above a plain', sky.cover[0] > 0.05 && sky.cover[0] < 0.9, percent(sky.cover[0]));
+  const ground = await compare(['volume', 'volume', 'none'], [0, 0.4]);
+  check('and none in front of the ground below them', ground.cover[0] < 0.001, percent(ground.cover[0]));
+  const still = await compare(['volume', 'volume', 'volume', 'volume', 'volume'], [0, 1], 120);
+  check('they keep still when nothing moves', Math.max(...still.cover) < 0.002, `${percent(Math.max(...still.cover))} of the picture changes`);
+
+  await see({ lat: -42.625, lon: -47.875, range: 60, tilt: 99, heading: 60, local: 10 });
+  const trees = await compare(['volume', 'volume', 'none'], [0.2, 1], 40, true);
+  check('nor in front of trees against the sky', trees.cover[0] < 0.0005 && trees.looked > 0.1, `${(100 * trees.cover[0]).toFixed(3)} % of trees and ground, which fill ${percent(trees.looked)}`);
+
+  // Clouds in motion are put together from earlier frames. The picture on the way has to show what
+  // it shows after a stop in the same place.
+  await see({ lat: 3.875, lon: 156.625, range: 9000, tilt: 75, heading: 60, local: 10 });
+  const trail = await page.evaluate(() => {
+    const e = window.__earth!.engine;
+    const gl = e.renderer.getContext();
+    const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+    e.renderer.setAnimationLoop(null);
+    e.clock.paused = true;
+    const shot = () => {
+      e.step(1e-4);
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const s = e.nav!.state;
+    for (let i = 0; i < 40; i++) {
+      // 3.6 km per second, straight ahead.
+      const step = (0.4 * s.range) / 60 / e.world!.radius;
+      s.lat += step * Math.cos(s.heading);
+      s.lon += (step * Math.sin(s.heading)) / Math.cos(s.lat);
+      e.step(1 / 60);
+    }
+    const moving = shot();
+    for (let i = 0; i < 90; i++) e.step(1 / 60);
+    const still = shot();
+    e.clock.paused = false;
+    e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
+    // Edges are a little softer in motion. Trails lie where no cloud is anywhere near.
+    const around = [-10, -5, 0, 5, 10].flatMap((y) => [-10, -5, 0, 5, 10].map((x) => (y * W + x) * 4));
+    let n = 0;
+    for (let y = 10; y < H - 10; y++) {
+      for (let x = 10; x < W - 10; x++) {
+        const i = (y * W + x) * 4;
+        if (moving[i] - still[i] > 12 && around.every((o) => moving[i] - still[i + o] > 12)) n++;
+      }
+    }
+    return n / (W * H);
+  });
+  check('and leave no trails when the camera flies', trail < 0.001, `${(100 * trail).toFixed(3)} % of the picture shows cloud where there is none after a stop`);
+
+  // A camera that comes to rest inside a cloud gets to see what it came for.
+  await see({ lat: 6.627, lon: 131.975, range: 3500, tilt: 55, heading: 60, local: 10 });
+  await page.evaluate(() => {
+    const { volume } = window.__earth!.engine;
+    (volume as unknown as { rest: number }).rest = 0;
+    volume.reset();
+  });
+  /** Mean opacity of the clouds in the lower half of the picture, after this many frames. */
+  const opacity = (frames: number) => page.evaluate((frames) => {
+    const e = window.__earth!.engine;
+    const gl = e.renderer.getContext();
+    e.renderer.setAnimationLoop(null);
+    for (let i = 0; i < frames; i++) e.step(1 / 60);
+    const { smooth, now } = e.volume as unknown as { smooth: typeof e.volume.target[]; now: number };
+    const [W, H] = [smooth[now].width, smooth[now].height >> 1];
+    const px = new Float32Array(W * H * 4);
+    e.renderer.setRenderTarget(smooth[now]);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.FLOAT, px);
+    e.renderer.setRenderTarget(null);
+    e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
+    let sum = 0;
+    for (let i = 3; i < px.length; i += 4) sum += px[i];
+    return sum / (W * H);
+  }, frames);
+  const [closed, parted] = [await opacity(2), await opacity(240)];
+  check('clouds part in front of a camera at rest', closed > 0.7 && parted < 0.6, `they hide ${percent(closed)} of the ground on arrival, ${percent(parted)} four seconds later`);
+
+  const first = await memory();
+  await page.evaluate(() => (window.__earth!.engine.cloudsVisible = false));
+  await page.waitForTimeout(3000);
+  const off = await compare(['volume', 'volume', 'none'], [0, 1]);
+  check('switched off, there are none', off.cover[0] < 0.0005, percent(off.cover[0]));
+  await page.evaluate(() => (window.__earth!.engine.cloudsVisible = true));
+  for (const range of [400_000, 3000, 400_000, 3000]) await see({ lat: 5.44, lon: 75.234, range, tilt: 60, heading: 60, local: 10 });
+  const last = await memory();
+  check('memory does not grow from visit to visit', last.textures <= first.textures * 1.15 && last.geometries <= first.geometries * 1.15, `${first.textures} then ${last.textures} textures, ${first.geometries} then ${last.geometries} shapes`);
 }
 
 if (mode === 'plants') {

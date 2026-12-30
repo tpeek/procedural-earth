@@ -31,9 +31,10 @@ The site is at https://tpeek.github.io/procedural-earth/ since December 2026.
 3. **Cheaper pixels, what is left.** On a Retina M1 on mains power (December 2026), High holds
    60 fps at 1.5 pixels per CSS pixel in a window of 1280 × 800, but not in one of 1728 × 1000:
    there a frame takes 22 ms from 2,500 km, 23 in the valley and 28 at eye level, and the governor
-   goes down to 80 or 90 % resolution. Terrain shading is the largest part. Cloud shadows cost 1.5
-   to 2.4 ms in the small window and vary over 120 m or more, so tiles close to the camera could
-   work them out per vertex instead of per pixel. *Still to check:* Low Power Mode.
+   goes down to 80 or 90 % resolution. Terrain shading is the largest part. Cloud shadows cost 1.3
+   to 1.5 ms in the small window, although their broad part is worked out per vertex already. Clouds
+   themselves add up to 2.5 ms from close above. These frame times are from before clouds had depth.
+   *Still to check:* Low Power Mode.
    *Start:* `EARTH_DPR=2 npm run profile`. *Done when* the larger window holds 60 fps at 95 %
    resolution or better from 2,500 km down to eye level.
 
@@ -73,14 +74,17 @@ Small: where a river bends, a dead straight cut can run across the side of its v
    item was never measured (in Low Power Mode neither the old nor the new version reaches it); reeds along
    water, flowers, fallen trunks in forests. *Start:* `src/world/undergrowth.ts` and
    `src/render/cover/undergrowthModels.ts`.
-5. **Volumetric clouds** near and inside the cloud layer, driven by the existing weather map so
-   that the view from orbit still matches. *Start:* `src/render/clouds.ts`.
+5. **Clouds, the rest.** Low clouds have depth near and inside their layer, and match the view from
+   orbit (December 2026). Left: kinds of cloud by weather, such as flat layers, fair-weather heaps and
+   thunderheads; depth for the high veils; shadows of mountains on clouds. *Start:* `cloudHeaps()` and
+   `climb()` in `src/render/clouds/shape.ts` and `volume.ts`.
 6. **River character.** Valley sides and river levels are done (December 2026). Left: bends on long
    straight reaches, varying width, bars, braids, waterfalls at steep steps, proper deltas.
    *Start:* the river part of `land()` in `ground.ts`, with the same change in `shapeValleys` in
    `groundWasm.ts`.
 7. **Weather at ground level.** Valley fog, rain, snowfall, haze that follows humidity.
-8. **Water.** Shore breakers, swell from wind direction, reflections of nearby terrain.
+8. **Water.** Shore breakers, swell from wind direction, reflections of nearby terrain. Small: from
+   low above the open sea, a straight edge between two tiles can show (6.627, 131.975 from 60 m).
 9. **Glaciers and volcanoes.** Flow bands, crevasses and moraines; lava fields and calderas.
 
 ## P2: Phase 5, discovery

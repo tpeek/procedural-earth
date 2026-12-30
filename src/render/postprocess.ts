@@ -87,7 +87,7 @@ export class PostProcess {
 
   constructor() {
     const depth = new THREE.DepthTexture(4, 4, THREE.FloatType);
-    // Nothing reads the depth after drawing, so do not spend time copying it out.
+    // Copying the depth out takes time. The engine asks for it only while clouds need it.
     this.target = new THREE.WebGLRenderTarget(4, 4, {
       type: THREE.HalfFloatType, depthTexture: depth, resolveDepthBuffer: false, storeMultisampledDepthBuffer: false,
     });
@@ -148,7 +148,8 @@ export class PostProcess {
     }).catch(() => { this.sceneLight = null; }).finally(() => { this.reading = false; });
   }
 
-  render(renderer: THREE.WebGLRenderer): void {
+  /** source: the picture to finish, which is `target` unless something was laid over it. */
+  render(renderer: THREE.WebGLRenderer, source: THREE.WebGLRenderTarget = this.target): void {
     const pass = (mat: THREE.ShaderMaterial, src: THREE.WebGLRenderTarget, dst: THREE.WebGLRenderTarget) => {
       mat.uniforms.uSrc.value = src.texture;
       mat.uniforms.uStep.value.set(1 / src.width, 1 / src.height);
@@ -156,11 +157,11 @@ export class PostProcess {
       renderer.setRenderTarget(dst);
       renderer.render(this.scene, this.camera);
     };
-    this.chain.forEach((t, i) => pass(this.down, i ? this.chain[i - 1] : this.target, t));
+    this.chain.forEach((t, i) => pass(this.down, i ? this.chain[i - 1] : source, t));
     this.meter(renderer);
     for (let i = LEVELS - 1; i > 0; i--) pass(this.up, this.chain[i], this.chain[i - 1]);
     const u = this.finish.uniforms;
-    u.uScene.value = this.target.texture;
+    u.uScene.value = source.texture;
     u.uBloom.value = this.chain[0].texture;
     u.uExposure.value = this.exposure;
     // Each upsample adds a level, so the chain sums LEVELS copies of the image.

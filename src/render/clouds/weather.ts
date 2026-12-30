@@ -1,51 +1,12 @@
-/** Clouds: a baked global weather map plus procedural detail, drawn as two decks. */
+/** The weather map: cover of both cloud decks for the whole planet, drawn once per world.
+ *  R is the cover of the low clouds, G that of the high ones, B how far the low clouds break into
+ *  cells, and A the height of the land below, smoothed over some 80 km. */
 import * as THREE from 'three';
-import { Rng, subSeed } from '../core/rng';
-import type { Atlas } from '../world/atlas/format';
-import { ATMOSPHERE_GLSL } from './atmosphere';
-import type { Globals } from './globals';
-import { retire } from './retire';
+import { Rng, subSeed } from '../../core/rng';
+import type { Atlas } from '../../world/atlas/format';
+import { retire } from '../retire';
 
-export const LOW_DECK_KM = 5.6;
-export const HIGH_DECK_KM = 10.5;
 const CYCLONES = 26;
-
-/** Density lookup shared with the terrain shader, which uses it for cloud shadows. */
-export const CLOUD_GLSL = /* glsl */ `
-uniform samplerCube uCloudMap;
-uniform vec2 uCloudSpin;
-uniform float uCloudPhase;
-uniform float uCloudAmount;
-uniform float uCloudThin;
-vec3 spinY(vec3 p, float a) {
-  float c = cos(a), s = sin(a);
-  return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x);
-}
-/** Optical thickness of a deck at unit direction p. px is the footprint in km. */
-float cloudThickness(vec3 p, float px, int deck, int octaves) {
-  vec3 q = spinY(p, deck == 0 ? uCloudSpin.x : uCloudSpin.y);
-  vec4 map = texture(uCloudMap, q);
-  float cover = (deck == 0 ? map.r : map.g) - uCloudThin * (deck == 0 ? 0.35 + 0.65 * smoothstep(0.35, 1.0, map.r) : 0.9);
-  if (cover < 0.004) return 0.0;
-  float cells = map.b;
-  float n = 0.0, a = 1.0, lambda = deck == 0 ? 46.0 : 90.0;
-  vec3 c = q * uRg;
-  if (deck == 1) c = vec3(c.x * 0.45 + c.z * 0.2, c.y * 1.7, c.z * 0.45 - c.x * 0.2);
-  for (int i = 0; i < octaves; i++) {
-    float w = smoothstep(1.5, 4.0, lambda / px);
-    if (w <= 0.0) break;
-    vec3 u = c / (lambda * 6.0) + vec3(uCloudPhase * (0.3 + 0.35 * float(i)));
-    n += a * w * (texture(uNoise, u).r * 2.0 - 1.0);
-    c = c.yzx + 17.0;
-    a *= 0.62;
-    lambda *= 0.27;
-  }
-  // Noise eats into thin cover and billows thick cover, so edges fray naturally.
-  float frayed = cover + n * (0.16 + 0.55 * cover * (1.0 - cover) * 2.0) * mix(0.7, 1.25, cells);
-  float t = deck == 0 ? smoothstep(0.08, 1.05, frayed) : 0.42 * smoothstep(0.1, 1.05, frayed);
-  return t * (0.1 + 0.9 * t) * (deck == 0 ? 6.5 : 1.8) * uCloudAmount;
-}
-`;
 
 const BAKE_VERTEX = /* glsl */ `
 out vec3 vDir;
@@ -173,7 +134,7 @@ void main() {
   float low = smoothstep(0.03, 0.95, cover);
   float streak = fbm(vec3(s.x * 3.0, s.y * 13.0, s.z * 3.0) + 2.5 * w, 6, 0.6);
   float high = smoothstep(0.0, 0.55, streak + 0.5 * broad + 0.3 * storm + 0.16 * belt - 0.06);
-  outColor = vec4(low, high * 0.85, clamp(tropical + deckMask, 0.0, 1.0), 1.0);
+  outColor = vec4(low, high * 0.85, clamp(tropical + deckMask, 0.0, 1.0), climate.b);
 }`;
 
 export function bakeCloudMap(renderer: THREE.WebGLRenderer, atlas: Atlas, size: number): THREE.WebGLCubeRenderTarget {
@@ -220,142 +181,4 @@ export function bakeCloudMap(renderer: THREE.WebGLRenderer, atlas: Atlas, size: 
   mesh.geometry.dispose();
   climate.dispose();
   return target;
-}
-
-const DECK_VERTEX = /* glsl */ `
-uniform mat4 uInvProj;
-uniform mat3 uCamRot;
-out vec3 vRay;
-void main() {
-  vec4 v = uInvProj * vec4(position.xy, 0.5, 1.0);
-  vRay = uCamRot * (v.xyz / v.w);
-  gl_Position = vec4(position.xy, 0.5, 1.0);
-}`;
-
-const DECK_FRAGMENT = ATMOSPHERE_GLSL + /* glsl */ `
-precision highp sampler3D;
-uniform sampler3D uNoise;
-uniform float uPixelAngle;
-uniform float uDeckH;
-uniform int uDeck;
-uniform mat4 uViewProj;
-uniform float uLogFC;
-${CLOUD_GLSL}
-in vec3 vRay;
-out vec4 outColor;
-void main() {
-  vec3 v = normalize(vRay);
-  // Exact ray–shell intersection, arranged to survive 32-bit precision.
-  float r = uRg + uCamH;
-  float mu = dot(uCamUp, v);
-  float b = r * mu;
-  float c = (uCamH - uDeckH) * (r + uRg + uDeckH);
-  float disc = b * b - c;
-  // From below, a ray that meets the ground can only reach the deck on the planet's far side.
-  // Leaving at once matters: these layers write depth, so nothing hidden is skipped for free.
-  // Pixels on the horizon itself show some sky, hence the margin of three.
-  float horizon = -sqrt(uCamH * (2.0 * uRg + uCamH)) / r;
-  if (disc < 0.0 || (c <= 0.0 && mu < horizon - 3.0 * uPixelAngle)) {
-    discard;
-    return;
-  }
-  float s = sqrt(disc);
-  float t = c > 0.0 ? c / (-b + s) : -b + s;
-  if (t <= 0.0 || (c > 0.0 && b > 0.0)) {
-    discard;
-    return;
-  }
-
-  vec3 rel = v * t;
-  vec3 p = normalize(uCamUp * r + rel);
-  float cosV = abs(dot(p, v));
-  float px = t * uPixelAngle / max(0.18, sqrt(cosV));
-  bool above = uCamH > uDeckH;
-  float tau = cloudThickness(p, px, uDeck, 5);
-  if (tau < 0.004) {
-    discard;
-    return;
-  }
-
-  // Self-shadowing: compare with the thickness a little way toward the sun.
-  float muS = dot(p, uSunDir);
-  vec3 toSun = normalize(uSunDir - p * muS);
-  float stepKm = clamp(px * 3.0, uDeck == 0 ? 1.4 : 4.0, 26.0);
-  float slant = min(4.0, 1.0 / max(0.12, muS));
-  float ahead = cloudThickness(normalize(p + toSun * stepKm / uRg), px * 1.6, uDeck, 3);
-  float ahead2 = cloudThickness(normalize(p + toSun * stepKm * 3.0 / uRg), px * 3.0, uDeck, 2);
-  float blocked = max(0.0, ahead - tau * 0.55) * 0.30 + max(0.0, ahead2 - tau * 0.55) * 0.16;
-  float shade = 0.35 + 0.65 * exp(-blocked * slant * 0.6);
-
-  vec3 sun = sunTransmittance(uDeckH, muS) * uSunE;
-  vec3 sky = skyIrradiance(uDeckH, muS) * uSunE;
-  float nu = dot(v, uSunDir);
-  float glow = phaseM(nu) * 4.0 * PI;
-  vec3 light;
-  if (above) {
-    // Thick cloud reflects most light; wisps are dimmer and take on what lies below.
-    float refl = 0.50 + 0.42 * (1.0 - exp(-tau * 0.45));
-    light = (sun * (0.30 + 0.70 * max(0.0, muS)) * shade * refl + sky * 0.8) / PI;
-  } else {
-    float through = exp(-tau * 0.42);
-    light = (sun * max(0.06, muS) * (0.16 + 0.84 * through) * mix(1.0, shade, 0.7) * (0.55 + 0.30 * min(glow, 9.0)) + sky * (0.42 + 0.4 * through)) / PI;
-  }
-  light += vec3(0.0016, 0.0021, 0.0032) * uSunE * 0.02;
-  float alpha = 1.0 - exp(-tau * mix(1.0, 1.9, 1.0 - cosV));
-  // Passing through the deck: nearby cloud dissolves so it never reads as a sheet.
-  alpha *= smoothstep(0.25, 3.5, t);
-  vec3 color = throughAir(light, rel, 6);
-  outColor = vec4(color * alpha, alpha);
-
-  vec4 clip = uViewProj * vec4(rel * 1000.0, 1.0);
-#if defined(USE_LOGARITHMIC_DEPTH_BUFFER)
-  gl_FragDepth = log2(1.0 + clip.w) * uLogFC * 0.5;
-#elif defined(USE_REVERSED_DEPTH_BUFFER)
-  gl_FragDepth = clip.z / clip.w;
-#else
-  gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
-#endif
-}`;
-
-export interface ViewUniforms {
-  [key: string]: THREE.IUniform;
-  uInvProj: THREE.IUniform<THREE.Matrix4>;
-  uCamRot: THREE.IUniform<THREE.Matrix3>;
-  uViewProj: THREE.IUniform<THREE.Matrix4>;
-  uLogFC: THREE.IUniform<number>;
-}
-
-/** The two visible decks. Full-screen passes that write true depth per pixel. */
-export class CloudLayers {
-  readonly low: THREE.Mesh;
-  readonly high: THREE.Mesh;
-  private readonly geometry = new THREE.PlaneGeometry(2, 2);
-
-  constructor(globals: Globals, view: ViewUniforms) {
-    const deck = (index: number, height: number) => {
-      const mesh = new THREE.Mesh(this.geometry, new THREE.ShaderMaterial({
-        glslVersion: THREE.GLSL3, vertexShader: DECK_VERTEX, fragmentShader: DECK_FRAGMENT,
-        uniforms: { ...globals, ...view, uDeck: { value: index }, uDeckH: { value: height } },
-        transparent: true, depthWrite: false, depthTest: true,
-        blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-        blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-      }));
-      mesh.frustumCulled = false;
-      return mesh;
-    };
-    this.low = deck(0, LOW_DECK_KM);
-    this.high = deck(1, HIGH_DECK_KM);
-  }
-
-  update(cameraKm: number, visible: boolean): void {
-    this.low.visible = this.high.visible = visible;
-    const above = cameraKm > LOW_DECK_KM;
-    this.low.renderOrder = above ? 20 : 21;
-    this.high.renderOrder = above ? 21 : 20;
-  }
-
-  dispose(): void {
-    this.geometry.dispose();
-    retire(this.low.material, this.high.material);
-  }
 }
