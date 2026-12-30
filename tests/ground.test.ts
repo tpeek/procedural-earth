@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { dirToFace, faceToDir } from '../src/core/cubeSphere';
 import { normalize, type Vec3 } from '../src/core/math';
 import { hashString, Rng } from '../src/core/rng';
-import { CHANNELS, NO_LAKE, RIVER_STRIDE } from '../src/world/atlas/format';
+import { CHANNELS, KNOT, NO_LAKE, RIVER_POINTS, RIVER_STRIDE, type Atlas } from '../src/world/atlas/format';
 import { NEAR } from '../src/world/atlasMemory';
 import { compileKernel, makeKernel } from '../src/world/kernel';
 import { BATCH, CELL, OUT, S } from '../src/world/layout';
@@ -12,7 +12,27 @@ import { smallAtlas } from './fixtures';
 
 const RADIUS = 6_371_000;
 const SPACINGS = [78_000, 19_546, 5000, 2443, 1221, 611, 305, 76, 38.2, 4.77, 0.597];
-const atlas = smallAtlas('meridian');
+/** Rivers of every kind side by side: winding, braided, falling, building deltas, or several of
+ *  these at once. Small worlds have few of some. */
+function mixRivers(atlas: Atlas): Atlas {
+  const rng = new Rng(7);
+  const rivers = atlas.rivers.slice();
+  for (let o = 0; o < rivers.length; o += RIVER_STRIDE) {
+    // Wide ones are easier to hit, and steep ones have more rapids.
+    const wider = rng.next() < 0.6 ? 8 : 1;
+    const steeper = rng.next() < 0.6 ? 900 : 0;
+    for (let s = 0; s < RIVER_POINTS; s++) {
+      rivers[o + s * KNOT.size + KNOT.half] *= wider;
+      rivers[o + s * KNOT.size + KNOT.level] += steeper * (RIVER_POINTS - s);
+    }
+    for (const kind of [KNOT.loose, KNOT.split, KNOT.fall, KNOT.built]) {
+      const most = rng.next() < 0.5 ? 0 : rng.next();
+      for (let s = 0; s < RIVER_POINTS; s++) rivers[o + s * KNOT.size + kind] = most * (rng.next() < 0.2 ? 0 : rng.next());
+    }
+  }
+  return { ...atlas, rivers };
+}
+const atlas = mixRivers(smallAtlas('meridian'));
 const js = new JsKernel(atlas);
 let wasm: Kernel;
 beforeAll(() => {
@@ -42,7 +62,7 @@ function randomness(seed: string) {
   const place = (): Vec3 => {
     const kind = rng.next();
     if (kind < 0.5) {
-      const o = Math.floor((rng.next() * atlas.rivers.length) / RIVER_STRIDE) * RIVER_STRIDE + Math.floor(rng.next() * 6) * 5;
+      const o = Math.floor((rng.next() * atlas.rivers.length) / RIVER_STRIDE) * RIVER_STRIDE + Math.floor(rng.next() * RIVER_POINTS) * KNOT.size;
       const off = pick(0, 1e-6, 2e-5, 2e-4, 1e-3, 5e-3);
       return normalize([0, 1, 2].map((k) => atlas.rivers[o + k] + range(-off, off)) as Vec3);
     }
@@ -115,7 +135,7 @@ describe('the atlas in kernel memory', () => {
       return false;
     };
     js.atlas.near.forEach((flags, o) => {
-      expect(!!(flags & NEAR.river)).toBe(has(o, 1, 2, (v) => atlas.reach[v] >= 0));
+      expect(!!(flags & NEAR.river)).toBe(atlas.first[o + 1] > atlas.first[o]);
       expect(!!(flags & NEAR.volcano)).toBe(has(o, 0, 1, (v) => atlas.volcanoAt[v * 2] >= 0 || atlas.volcanoAt[v * 2 + 1] >= 0));
     });
   });
@@ -123,7 +143,7 @@ describe('the atlas in kernel memory', () => {
   it('is a faithful copy that can stand in for the original', () => {
     for (const k of [js, wasm]) {
       const own = k.atlas.adopt(atlas);
-      for (const name of ['fields', 'lake', 'reach', 'rivers'] as const) {
+      for (const name of ['fields', 'lake', 'first', 'passing', 'rivers'] as const) {
         expect(own[name].buffer).toBe(k.f64.buffer);
         expect(Buffer.compare(Buffer.from(own[name].buffer, own[name].byteOffset, own[name].byteLength), Buffer.from(atlas[name].buffer))).toBe(0);
       }
@@ -177,7 +197,7 @@ describe('ground in WebAssembly', () => {
 
   for (const spacing of SPACINGS) {
     it(`shapes land and water identically at ${spacing} m`, () => {
-      const seen = { sand: 0, river: 0, channel: 0, lake: 0, sea: 0, dry: 0, salt: 0 };
+      const seen = { sand: 0, river: 0, channel: 0, lake: 0, sea: 0, dry: 0, salt: 0, strand: 0, white: 0 };
       for (let round = 0; round < 80; round++) {
         const plan = makePlan(RADIUS, hashString(round % 2 ? 'meridian' : 'second world'), spacing);
         scatter(`${spacing} ${round}`, plan);
@@ -198,12 +218,14 @@ describe('ground in WebAssembly', () => {
           if (wet && level > 0 && js.state[S.lakeCover + i] > 0) seen.lake++;
           if (wet && level === 0) seen.sea++;
           if (!wet) seen.dry++;
+          if (js.out[OUT.strand + i] > 0) seen[wet ? 'white' : 'strand']++;
         }
       }
       // The comparison means little unless every kind of ground took part.
-      const { river, channel, ...always } = seen;
+      const { river, channel, strand, white, ...always } = seen;
       for (const [kind, n] of Object.entries(always)) expect(n, kind).toBeGreaterThan(50);
       expect(river + channel, 'rivers').toBeGreaterThan(50);
+      if (spacing < 100) for (const n of [strand, white]) expect(n, 'bars and rapids').toBeGreaterThan(20);
     });
   }
 

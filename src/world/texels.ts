@@ -18,9 +18,9 @@ const PLANE = GRID_WIDTH * GRID_WIDTH;
 /** What is kept of each sample besides its direction and surface height. */
 export const FIELD = {
   height: 0, waterLevel: 1, wet: 2, temperature: 3, precipitation: 4, mountain: 5, riparian: 6, riverCover: 7, lava: 8,
-  dunes: 9, vale: 10, varLow: 11, varMid: 12, varHigh: 13, salt: 14,
+  dunes: 9, vale: 10, varLow: 11, varMid: 12, varHigh: 13, salt: 14, strand: 15,
 } as const;
-const FIELDS = 15;
+const FIELDS = 16;
 
 export interface Level {
   /** Where the level starts in the array that holds all of them. */
@@ -134,7 +134,7 @@ export const MARGIN = 0.03;
 
 const sample: TerrainSample = {
   height: 0, waterLevel: 0, wet: false, surface: 0, temperature: 0, precipitation: 0, mountain: 0,
-  riparian: 0, riverCover: 0, vale: 0, lava: 0, dunes: 0, salt: 0, varLow: 0, varMid: 0, varHigh: 0,
+  riparian: 0, riverCover: 0, vale: 0, lava: 0, dunes: 0, salt: 0, strand: 0, varLow: 0, varMid: 0, varHigh: 0,
 };
 
 export function paintTexels(g: Grid, { face, radius: R, spacing, width }: PaintJob): void {
@@ -197,6 +197,7 @@ export function paintTexels(g: Grid, { face, radius: R, spacing, width }: PaintJ
       s.lava = field.lava[o];
       s.dunes = field.dunes[o];
       s.salt = field.salt[o];
+      s.strand = field.strand[o];
       s.varLow = field.varLow[o];
       s.varMid = field.varMid[o];
       s.varHigh = field.varHigh[o];

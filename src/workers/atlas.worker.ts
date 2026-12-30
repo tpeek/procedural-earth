@@ -14,7 +14,7 @@ self.onmessage = (e: MessageEvent<AtlasRequest>) => {
     const kernel = compileKernel();
     atlas.pois = settlePlaces(new Terrain(atlas, makeKernel(kernel, atlas)), atlas.pois);
     post({ type: 'done', atlas, kernel }, [
-      atlas.fields.buffer, atlas.lake.buffer, atlas.reach.buffer, atlas.rivers.buffer,
+      atlas.fields.buffer, atlas.lake.buffer, atlas.first.buffer, atlas.passing.buffer, atlas.rivers.buffer,
       atlas.volcanoAt.buffer, atlas.volcanoes.buffer, atlas.climateMap.buffer,
     ] as Transferable[]);
   } catch (err) {

@@ -17,9 +17,9 @@ import { DRY, FIELD, GRID, GRID_WIDTH, MARGIN, reliefBoost, type Grid, type Pain
 
 /** Constants of one tile, in doubles from the start of the job block. */
 const JOB = {
-  ex: 0, ey: 1, ez: 2, radius: 3, boost: 4, dry: 5, margin: 6, salt: 7, mud: 8, hidden: 9, band: 10, strand: 11, bed: 12,
+  ex: 0, ey: 1, ez: 2, radius: 3, boost: 4, dry: 5, margin: 6, salt: 7, hidden: 8, band: 9, strand: 10, bed: 11,
   /** 1 where the spacing is fine enough for rock bands, and for silt on beds. */
-  banded: 13, silted: 14,
+  banded: 12, silted: 13,
 } as const;
 
 export function writeJob(g: Grid, { face, radius, spacing }: PaintJob): void {
@@ -34,7 +34,6 @@ export function writeJob(g: Grid, { face, radius, spacing }: PaintJob): void {
   J[JOB.dry] = spacing * DRY;
   J[JOB.margin] = spacing * MARGIN;
   J[JOB.salt] = at.salt;
-  J[JOB.mud] = at.mud;
   J[JOB.hidden] = at.hidden;
   J[JOB.band] = at.band;
   J[JOB.strand] = at.strand;
@@ -92,6 +91,8 @@ function shade(fn: Func, s: Sample) {
   const clear = fn.let(saturate(sub(add(mul(ramp(8, 26, temperature), add(pair(0.72), mul(pair(0.5), low))), pair(0.12)), mul(pair(0.5), riparian))));
   const silty = mul(clear, sub(pair(0.6), mul(pair(0.45), riparian)));
   const clarity = fn.let(choose(silty, clear, gt(waterLevel, pair(0.5))));
+  const white = fn.let(and(s.field('strand'), s.wet));
+  fn.set(clarity, sub(clarity, mul(white, add(ONE, clarity))));
 
   // bareGround
   const redness = fn.let(mul(pair(0.8), ramp(-0.2, 0.7, add(low, mul(pair(0.12), mid)))));
@@ -147,7 +148,6 @@ function shade(fn: Func, s: Sample) {
   where(riparian, () => {
     const flat = ramp(0.05, 0.008, slope);
     blend(C.wetland, 0.15, product(riparian, flat, ramp(0.35, 0.65, hum), ramp(0, 8, t), pair(0.65)));
-    blend(C.mud, 0.5, product(ramp(0.985, 1, riparian), flat, pair(0.4), s.job(JOB.mud)));
   });
 
   // saltFlat
@@ -184,12 +184,23 @@ function shade(fn: Func, s: Sample) {
   where(lava, () => blend(C.lava, 0.72, product(lava, add(pair(0.55), mul(pair(0.45), ramp(-0.2, 0.3, jitter))), ramp(0.95, 0.45, hum), pair(0.85))));
 
   // shore
-  const near = fn.let(without(ramp(9, 2.5, add(sub(s.field('height'), waterLevel), mul(pair(3), high))), s.wet));
+  const coastal = fn.let(le(waterLevel, pair(0.01)));
+  const sandy = fn.let(choose(sub(ONE, mul(pair(0.85), riparian)), ONE, coastal));
+  const near = fn.let(without(
+    ramp(fn.let(mul(pair(9), sandy)), fn.let(mul(pair(2.5), sandy)), add(sub(s.field('height'), waterLevel), product(pair(3), sandy, high))), s.wet,
+  ));
   where(near, () => {
     const strand = fn.let(product(near, ramp(0.32, 0.1, slope), s.job(JOB.strand)));
-    const sea = fn.let(le(waterLevel, pair(0.01)));
-    blend(C.beach, 0.5, and(mul(strand, ramp(-4, 4, t)), sea));
-    blend(C.mud, 0.5, without(product(strand, pair(0.35), sub(ONE, salt)), sea));
+    blend(C.beach, 0.5, and(mul(strand, ramp(-4, 4, t)), coastal));
+    blend(C.mud, 0.5, without(product(strand, pair(0.35), sub(ONE, salt), sub(ONE, riparian)), coastal));
+  });
+
+  // bars
+  const bars = fn.let(without(s.field('strand'), s.wet));
+  where(bars, () => {
+    const cover = fn.let(mul(bars, add(pair(0.8), mul(pair(0.4), jitter))));
+    blend(C.gravel, 0.6, cover);
+    blend(C.beach, 0.5, mul(cover, add(pair(0.25), mul(pair(0.4), warm))));
   });
 
   // ice

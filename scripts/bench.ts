@@ -9,7 +9,7 @@ import { dirToFace } from '../src/core/cubeSphere';
 import { latLonToDir } from '../src/core/geo';
 import type { Vec3 } from '../src/core/math';
 import { buildAtlas } from '../src/world/atlas/buildAtlas';
-import { RIVER_STRIDE } from '../src/world/atlas/format';
+import { KNOT, RIVER_STRIDE } from '../src/world/atlas/format';
 import { makeWorld } from '../src/world/config';
 import { compileKernel, makeKernel } from '../src/world/kernel';
 import { Terrain } from '../src/world/terrain';
@@ -34,7 +34,7 @@ function measure(kind: string): { atlas: number; tiles: number[] } {
   const hills = over(latLonToDir((-14 * Math.PI) / 180, (92 * Math.PI) / 180));
   // Tiles crossed by rivers cost most: every sample measures its distance to the channel.
   const reaches = Array.from({ length: atlas.rivers.length / RIVER_STRIDE }, (_, i) => i * RIVER_STRIDE);
-  const o = reaches.filter((r) => atlas.rivers[r + 13] > 200)[40] + 10;
+  const o = reaches.filter((r) => atlas.rivers[r + 2 * KNOT.size + KNOT.half] > 200)[40] + 2 * KNOT.size;
   const river = over(terrain.unwarp([atlas.rivers[o], atlas.rivers[o + 1], atlas.rivers[o + 2]]));
 
   for (let i = 0; i < 24; i++) buildTile(terrain, hills(3 + (i % 14)), opt);

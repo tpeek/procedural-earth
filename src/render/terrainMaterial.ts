@@ -259,11 +259,14 @@ void main() {
 
     // Light absorbed on its way to the bed and back; the rest scatters off the water.
     float clarity = clamp(dat.w, 0.0, 1.0);
+    // Rivers carry silt. Below zero, the water runs white.
+    float silt = (1.0 - smoothstep(0.0, 0.11, clarity)) * smoothstep(0.0, 2.5, depth);
+    float rapids = clamp(-dat.w, 0.0, 1.0);
     vec3 absorb = mix(vec3(0.62, 0.30, 0.34), vec3(0.36, 0.062, 0.040), clarity);
     vec3 T2 = exp(-absorb * depth * 1.25);
     vec3 deep = mix(vec3(0.010, 0.026, 0.030), vec3(0.0030, 0.0125, 0.0345), clamp(clarity * 1.1 + smoothstep(20.0, 400.0, depth) * 0.75, 0.0, 1.0));
     vec3 lagoon = vec3(0.012, 0.105, 0.125) * clarity * exp(-depth / 34.0);
-    vec3 body = col.rgb * T2 * 0.62 + (deep + lagoon) * (1.0 - T2);
+    vec3 body = col.rgb * T2 * 0.62 + (deep + lagoon + vec3(0.050, 0.046, 0.024) * silt) * (1.0 - T2);
     vec3 down = sun * max(0.0, muS) * 0.96 + sky;
     vec3 refracted = body / PI * (down + moon);
 
@@ -283,6 +286,13 @@ void main() {
     vec3 skyL = sky / PI * mix(vec3(1.9, 1.75, 1.55), vec3(0.62, 0.78, 1.0), pow(el, 0.45));
     float foam = (1.0 - smoothstep(0.0, 1.4, depth)) * smoothstep(0.05, 0.4, value + 0.25) * (1.0 - smoothstep(2.0, 9.0, px)) * smoothstep(0.1, 0.4, clarity) * 0.4;
     vec3 sea = mix(refracted * (1.0 - F) + skyL * F + spec, vec3(0.75) / PI * (down + moon), foam);
+    if (rapids > 0.0) {
+      // White water takes its light from the slope it falls down, streaked along the way.
+      vec3 fall = normalize(up - T * dat.x - B * dat.y);
+      float streaks = clamp(rapids * 1.5 + 0.8 * value - 0.25, 0.0, 1.0);
+      vec3 white = vec3(0.72, 0.75, 0.76) / PI * (sun * max(0.3 * max(0.0, muS), dot(fall, uSunDir)) + sky + moon);
+      sea = mix(sea, white, streaks * smoothstep(0.0, 0.3, rapids));
+    }
     color += sea * water;
   }
 

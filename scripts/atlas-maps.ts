@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { latLonToDir } from '../src/core/geo';
 import { dirToFace } from '../src/core/cubeSphere';
 import { buildAtlas } from '../src/world/atlas/buildAtlas';
-import { CH, CHANNELS, NO_LAKE } from '../src/world/atlas/format';
+import { KNOT, CH, CHANNELS, NO_LAKE, RIVER_STRIDE } from '../src/world/atlas/format';
 import { makeWorld } from '../src/world/config';
 import { writePng } from './png';
 
@@ -17,7 +17,7 @@ const atlas = buildAtlas(makeWorld(seed), (f, s) => {
   console.log(`${(now - last).toFixed(0).padStart(6)} ms  → ${(f * 100).toFixed(0)}% ${s}`);
   last = now;
 });
-console.log(`total ${(performance.now() - t0).toFixed(0)} ms, land ${(atlas.landFraction * 100).toFixed(1)}%, volcanoes ${atlas.volcanoes.length / 6}, pois ${atlas.pois.length}, reaches ${atlas.rivers.length / 30}`);
+console.log(`total ${(performance.now() - t0).toFixed(0)} ms, land ${(atlas.landFraction * 100).toFixed(1)}%, volcanoes ${atlas.volcanoes.length / 6}, pois ${atlas.pois.length}, reaches ${atlas.rivers.length / RIVER_STRIDE}`);
 
 {
   // Area shares by climate, land only (atlas vertices are close to equal-area).
@@ -59,20 +59,24 @@ const hyps: [number, number, number, number][] = [
   [-7500, 4, 10, 40], [-4500, 12, 34, 84], [-2000, 24, 66, 120], [-200, 60, 130, 165], [-1, 130, 195, 205],
   [0, 70, 105, 60], [400, 120, 135, 75], [1200, 165, 145, 95], [2600, 130, 100, 75], [4500, 200, 195, 190], [6500, 255, 255, 255],
 ];
+/** Index of the vertex nearest to a direction. */
+const vertexAt = (x: number, y: number, z: number) => {
+  dirToFace(x, y, z, fc);
+  return fc.face * P * P + (Math.round((fc.t * 0.5 + 0.5) * atlas.R) + 1) * P + Math.round((fc.s * 0.5 + 0.5) * atlas.R) + 1;
+};
+const wet = new Set<number>();
+for (let q = 0; q < atlas.rivers.length; q += KNOT.size) wet.add(vertexAt(atlas.rivers[q], atlas.rivers[q + 1], atlas.rivers[q + 2]));
 for (let y = 0; y < H; y++) {
   for (let x = 0; x < W; x++) {
     const d = latLonToDir((0.5 - (y + 0.5) / H) * Math.PI, ((x + 0.5) / W - 0.5) * 2 * Math.PI);
-    dirToFace(d[0], d[1], d[2], fc);
-    const i = Math.round((fc.s * 0.5 + 0.5) * atlas.R) + 1;
-    const j = Math.round((fc.t * 0.5 + 0.5) * atlas.R) + 1;
-    const o = fc.face * P * P + j * P + i;
+    const o = vertexAt(d[0], d[1], d[2]);
     const q = o * CHANNELS;
     const e = atlas.fields[q + CH.elevation];
     let c = ramp(hyps, e);
     const shade = 1 - 14 * (atlas.fields[q + CH.gradX] * d[2] - atlas.fields[q + CH.gradZ] * d[0] - atlas.fields[q + CH.gradY]);
     c = c.map((v) => v * Math.max(0.35, Math.min(1.5, shade)));
     if (atlas.lake[o] !== NO_LAKE && atlas.lake[o] > e) c = [70, 150, 235];
-    else if (atlas.reach[o] >= 0) c = [40, 90, 220];
+    else if (wet.has(o)) c = [40, 90, 220];
     const k = (y * W + x) * 3;
     relief.set(c.map((v) => Math.max(0, Math.min(255, v))), k);
     const p = atlas.fields[q + CH.precipitation];

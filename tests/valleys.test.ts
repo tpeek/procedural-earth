@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cross, normalize, type Vec3 } from '../src/core/math';
-import { NO_LAKE, RIVER_STRIDE } from '../src/world/atlas/format';
+import { KNOT, NO_LAKE, RIVER_STRIDE } from '../src/world/atlas/format';
 import type { Drainage } from '../src/world/atlas/hydrology';
 import { settle } from '../src/world/atlas/riverLevels';
 import { compileKernel, makeKernel } from '../src/world/kernel';
@@ -58,10 +58,10 @@ describe('mountain valleys', () => {
   const profiles: { height: Float64Array; wet: boolean[] }[] = [];
   const { rivers } = atlas;
   const reaches = rivers.length / RIVER_STRIDE;
-  for (let k = 0; k < 4000 && profiles.length < 160; k++) {
-    const o = ((k * 7919) % reaches) * RIVER_STRIDE + 2 * 5;
+  for (let k = 0; k < reaches; k++) {
+    const o = k * RIVER_STRIDE + 2 * KNOT.size;
     const a = normalize([rivers[o], rivers[o + 1], rivers[o + 2]]);
-    const b = normalize([rivers[o + 5], rivers[o + 6], rivers[o + 7]]);
+    const b = normalize([rivers[o + KNOT.size], rivers[o + KNOT.size + 1], rivers[o + KNOT.size + 2]]);
     // Rivers live in displaced coordinates; walking back is not needed, as any line will do
     // that comes across one.
     const w = terrain.warp(a[0], a[1], a[2]);
@@ -85,7 +85,7 @@ describe('mountain valleys', () => {
 
   const at = (sorted: number[], q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
 
-  it('were found', () => expect(profiles.length).toBeGreaterThan(80));
+  it('were found', () => expect(profiles.length).toBeGreaterThan(500));
 
   it('have sides that rock can hold', () => {
     const steepest = profiles.map(({ height }) => {
@@ -94,7 +94,9 @@ describe('mountain valleys', () => {
       return (Math.atan(most) * 180) / Math.PI;
     }).sort((a, b) => a - b);
     expect(at(steepest, 0.98)).toBeLessThan(71);
-    expect(at(steepest, 1)).toBeLessThan(77);
+    expect(at(steepest, 0.995)).toBeLessThan(75);
+    // Waterfalls and the gorges below them.
+    expect(at(steepest, 1)).toBeLessThan(82);
   });
 
   it('do not carry their rivers along the top of a wall', () => {
@@ -109,6 +111,7 @@ describe('mountain valleys', () => {
       return most;
     }).sort((a, b) => a - b);
     // A deeper valley may lie right beside a few of them.
-    expect(at(above, 0.9)).toBeLessThan(200);
+    expect(at(above, 0.8)).toBeLessThan(20);
+    expect(at(above, 0.9)).toBeLessThan(150);
   });
 });

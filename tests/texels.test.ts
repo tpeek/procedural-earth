@@ -33,6 +33,7 @@ function scatter(seed: string, { face, spacing, width }: PaintJob, relief: numbe
     precipitation: () => pick(0, range(0, 0.4), range(0, 1.5), range(0, 5)),
     mountain: () => pick(0, range(0, 1.25), range(0, 0.6)),
     riparian: () => share(0.4), riverCover: () => share(0.6), lava: () => share(0.6), dunes: () => share(0.6), salt: () => share(0.6),
+    strand: () => share(0.6),
     vale: () => range(-1.6, 1.6), varLow: () => pick(range(-1, 1), range(-0.6, 0)),
     varMid: () => pick(range(-1, 1), -0.45, -0.8, 0.1), varHigh: () => range(-1, 1),
   };
