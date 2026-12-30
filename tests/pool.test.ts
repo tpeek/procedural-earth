@@ -281,7 +281,7 @@ describe('worker pool', () => {
       const i = this.sent.findIndex((m) => m.type !== 'atlas');
       if (i < 0) return false;
       const [m] = this.sent.splice(i, 1);
-      this.onmessage!({ data: m.type === 'tile' ? { type: 'tile', id: m.id, tile: {}, ms: 1 } : { type: 'probe', id: m.id, result: {} } });
+      this.onmessage!({ data: m.type === 'tile' ? { type: 'tile', id: m.id, tile: {}, ms: 1 } : { type: m.type, id: m.id, result: { to: m.type } } });
       return true;
     }
   }
@@ -362,6 +362,13 @@ describe('worker pool', () => {
     await answer;
     pool.observe(200, 0, 0);
     expect(asked.ended).toBe(true);
+  });
+
+  it('gives each question about the ground its own answer', async () => {
+    const pool = open();
+    const answers = Promise.all([pool.probe([1, 0, 0], 5), pool.fog([1, 0, 0]), pool.probe([0, 1, 0], 5), pool.fog([0, 1, 0])]);
+    for (const w of alive().reverse()) while (w.work());
+    expect(await answers).toEqual(['probe', 'fog', 'probe', 'fog'].map((to) => ({ to })));
   });
 
   it('grows where more workers are faster', () => {

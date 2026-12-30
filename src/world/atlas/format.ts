@@ -63,7 +63,8 @@ export interface Atlas {
   volcanoAt: Int16Array;
   /** 6 floats per volcano: direction, radius, height, youth. */
   volcanoes: Float32Array;
-  /** Equirectangular RGBA8 climate summary for cloud generation. */
+  /** Equirectangular RGBA8 climate summary for clouds and weather: rain, share of land, height and
+   *  temperature. See `climateAt`. */
   climateMap: Uint8Array;
   climateWidth: number;
   climateHeight: number;

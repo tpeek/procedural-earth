@@ -4,6 +4,7 @@ import type { Vec3 } from '../core/math';
 import type { Progress } from '../world/atlas/buildAtlas';
 import type { Atlas } from '../world/atlas/format';
 import type { WorldConfig } from '../world/config';
+import type { FogMap } from '../world/fogMap';
 import type { TileData, TileKey, TileOptions } from '../world/tileBuilder';
 import { PoolTuner } from './poolTuner';
 import type { AtlasRequest, AtlasResponse, ProbeResult, TileRequest, TileResponse } from './protocol';
@@ -47,7 +48,7 @@ interface Slot {
   worker: Worker;
   /** Tiles it is making or has waiting. */
   busy: number;
-  /** Questions about single points it has yet to answer. */
+  /** Questions it has yet to answer. */
   asked: number;
 }
 
@@ -68,7 +69,7 @@ export class TileWorkerPool {
   onFail: () => void = () => {};
   private nextId = 1;
   private readonly tiles = new Map<number, { slot: Slot; done: (t: TileData, ms: number) => void }>();
-  private readonly probes = new Map<number, { slot: Slot; done: (r: ProbeResult) => void }>();
+  private readonly questions = new Map<number, { slot: Slot; done: (result: never) => void }>();
   /** Absent when the address fixes the count. */
   private readonly tuner: PoolTuner | null;
   private readonly reference: boolean;
@@ -104,10 +105,10 @@ export class TileWorkerPool {
         slot.busy--;
         job?.done(m.tile, m.ms);
       } else {
-        const probe = this.probes.get(m.id);
-        this.probes.delete(m.id);
+        const question = this.questions.get(m.id);
+        this.questions.delete(m.id);
         slot.asked--;
-        probe?.done(m.result);
+        question?.done(m.result as never);
       }
     };
     // One of the first workers is replaced by `observe` if it fails. One that was added to a
@@ -167,15 +168,24 @@ export class TileWorkerPool {
     slot.worker.postMessage(req);
   }
 
+  /** What the ground is like at a point. */
   probe(dir: Vec3, spacing: number): Promise<ProbeResult> {
-    return new Promise((done) => {
+    return this.ask((id) => ({ type: 'probe', id, dir, spacing }));
+  }
+
+  /** Where fog can lie around a point. */
+  fog(dir: Vec3): Promise<FogMap> {
+    return this.ask((id) => ({ type: 'fog', id, dir }));
+  }
+
+  private ask<T>(question: (id: number) => TileRequest): Promise<T> {
+    return new Promise<T>((done) => {
       const ask = () => {
         const slot = this.leastBusy();
         const id = this.nextId++;
         slot.asked++;
-        this.probes.set(id, { slot, done });
-        const req: TileRequest = { type: 'probe', id, dir, spacing };
-        slot.worker.postMessage(req);
+        this.questions.set(id, { slot, done });
+        slot.worker.postMessage(question(id));
       };
       if (this.slots.length) ask();
       else this.early.push(ask);
@@ -189,6 +199,6 @@ export class TileWorkerPool {
     this.joining.clear();
     this.early = [];
     this.tiles.clear();
-    this.probes.clear();
+    this.questions.clear();
   }
 }

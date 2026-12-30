@@ -208,7 +208,7 @@ function frame(dt: number): void {
     uiClock = 0;
     ui.update({
       altitude: nav.altitude > 40_000 ? nav.altitude : nav.clearance,
-      lat: nav.state.lat, lon: nav.state.lon, biome, elevation,
+      lat: nav.state.lat, lon: nav.state.lon, biome: [biome, world.weather.name].filter(Boolean).join(', '), elevation,
       heading: nav.state.heading, localHours: engine.clock.localHours(nav.state.lon),
     });
   }

@@ -1,5 +1,5 @@
 /** Browser checks against a running dev or preview server.
- *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | clouds | touch | soak   (each takes about a minute)
+ *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | clouds | weather | touch | soak   (each takes about a minute)
  *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
  *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
@@ -559,13 +559,14 @@ if (mode === 'clouds') {
   check('nor in front of trees against the sky', trees.cover[0] < 0.0005 && trees.looked > 0.1, `${(100 * trees.cover[0]).toFixed(3)} % of trees and ground, which fill ${percent(trees.looked)}`);
 
   // Clouds in motion are put together from earlier frames. The picture on the way has to show what
-  // it shows after a stop in the same place.
-  await see({ lat: 3.875, lon: 156.625, range: 9000, tilt: 75, heading: 60, local: 10 });
+  // it shows after a stop in the same place. That holds above the clouds: inside, they part.
+  await see({ lat: 3.875, lon: 156.625, range: 18_000, tilt: 75, heading: 60, local: 10 });
   const trail = await page.evaluate(() => {
     const e = window.__earth!.engine;
     const gl = e.renderer.getContext();
     const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
     e.renderer.setAnimationLoop(null);
+    const { paused } = e.clock;
     e.clock.paused = true;
     const shot = () => {
       e.step(1e-4);
@@ -575,7 +576,7 @@ if (mode === 'clouds') {
     };
     const s = e.nav!.state;
     for (let i = 0; i < 40; i++) {
-      // 3.6 km per second, straight ahead.
+      // 7.2 km per second, straight ahead.
       const step = (0.4 * s.range) / 60 / e.world!.radius;
       s.lat += step * Math.cos(s.heading);
       s.lon += (step * Math.sin(s.heading)) / Math.cos(s.lat);
@@ -584,7 +585,7 @@ if (mode === 'clouds') {
     const moving = shot();
     for (let i = 0; i < 90; i++) e.step(1 / 60);
     const still = shot();
-    e.clock.paused = false;
+    e.clock.paused = paused;
     e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
     // Edges are a little softer in motion. Trails lie where no cloud is anywhere near.
     const around = [-10, -5, 0, 5, 10].flatMap((y) => [-10, -5, 0, 5, 10].map((x) => (y * W + x) * 4));
@@ -767,6 +768,82 @@ if (mode === 'touch') {
   await phone.close();
 }
 
+if (mode === 'weather') {
+  // The clock stands still, so that each picture shows the hour it is meant to.
+  await page.evaluate(() => (window.__earth!.engine.clock.paused = true));
+  const see = (lat: number, lon: number, range: number, tilt: number, heading: number, local: number) => goTo(page, { seed: 'meridian', lat, lon, range, tilt, heading, local }, 60_000);
+  /** What the engine knows about the weather here, and how a picture changes without some part of it:
+   *  the share of pixels that differ. A few always do, as clouds and leaves move. */
+  const without = (part: 'drops' | 'fog' | 'haze', rows: readonly [number, number] = [0, 1]) => page.evaluate(([part, rows]) => {
+    const e = window.__earth!.engine;
+    const { globals: g } = e as unknown as { globals: Record<'uFog' | 'uHaze', { value: any }> };
+    const weather = e.world!.weather;
+    const gl = e.renderer.getContext();
+    const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+    const from = Math.floor(H * rows[0]);
+    const count = Math.floor(H * rows[1]) - from;
+    e.renderer.setAnimationLoop(null);
+    const shot = (frames: number) => {
+      for (let i = 0; i < frames; i++) e.step(1 / 60);
+      e.step(1e-5);
+      const px = new Uint8Array(W * count * 4);
+      gl.readPixels(0, from, W, count, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const drops = (e as unknown as { drops: { mesh: { visible: boolean } } }).drops.mesh;
+    const whole = shot(150);
+    const now = { name: weather.name, falling: weather.falling, snow: weather.snow, fog: g.uFog.value.x, haze: g.uHaze.value };
+    const update = weather.update.bind(weather);
+    if (part === 'drops') drops.visible = false;
+    else weather.update = (...a) => {
+      update(...a);
+      if (part === 'fog') g.uFog.value.set(0, 0, 0, 0);
+      if (part === 'haze') g.uHaze.value = 1;
+    };
+    const less = shot(part === 'drops' ? 0 : 150);
+    drops.visible = true;
+    weather.update = update;
+    e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
+    let differ = 0;
+    for (let i = 0; i < whole.length; i += 4) {
+      const d = whole[i] + whole[i + 1] + whole[i + 2] - less[i] - less[i + 1] - less[i + 2];
+      differ += +(Math.abs(d) > 9);
+    }
+    return { ...now, differ: differ / (W * count) };
+  }, [part, rows] as const);
+  const percent = (v: number) => `${(100 * v).toFixed(1)} %`;
+
+  await see(-37.9, -98.6, 14_000, 75, 110, 8.2);
+  const dawn = await without('fog');
+  check('fog fills a valley in the morning', dawn.fog > 5 && dawn.differ > 0.1, `${percent(dawn.differ)} of the picture`);
+  await see(-37.9, -98.6, 14_000, 75, 110, 13);
+  const noon = await without('fog');
+  check('and has lifted by noon', noon.fog === 0 && noon.differ < 0.02, percent(noon.differ));
+
+  await see(1.4, 78, 12_000, 78, 60, 12);
+  const jungle = await without('haze', [0.3, 0.75]);
+  await see(19.5, 57.2, 12_000, 78, 60, 12);
+  const desert = await without('haze', [0.3, 0.75]);
+  check('air is milky over rainforest and clear over desert', jungle.haze > 15 && desert.haze < 4 && jungle.differ > 5 * desert.differ, `${jungle.haze.toFixed(1)} and ${desert.haze.toFixed(1)} times the clearest, ${percent(jungle.differ)} and ${percent(desert.differ)} of the picture`);
+
+  await see(3.732, 151.499, 1200, 80, 60, 11);
+  const rain = await without('drops');
+  check('rain falls from thick cloud', /rain/.test(rain.name) && rain.snow < 0.1 && rain.differ > 0.002, `${rain.name}, ${percent(rain.differ)} of the picture`);
+  const label = await page.evaluate(() => document.body.innerText);
+  check('and the readout says so', /rain\b(?!forest)/i.test(label));
+  await see(59.014, -107.021, 20, 84, 120, 12);
+  const snow = await without('drops');
+  check('where it is cold, snow does', /snow/.test(snow.name) && snow.snow > 0.9 && snow.differ > 0.002, `${snow.name}, ${percent(snow.differ)} of the picture`);
+  await see(19.5, 57.2, 60, 82, 60, 12);
+  const dry = await without('drops');
+  check('and none under a clear sky', dry.name === '' && dry.differ < 0.0005, `${(100 * dry.differ).toFixed(3)} %`);
+
+  await see(59.014, -107.021, 20, 84, 120, 12);
+  await page.evaluate(() => (window.__earth!.engine.cloudsVisible = false));
+  await page.waitForTimeout(3000);
+  const off = await without('drops');
+  check('without clouds there is no weather', off.name === '' && off.fog === 0 && off.differ < 0.0005, `${off.name || 'none'}, ${(100 * off.differ).toFixed(3)} %`);
+}
 if (mode === 'soak') {
   // Discovery on fast-forward: simulated time runs ahead of the clock on the wall.
   const speed = 6;
