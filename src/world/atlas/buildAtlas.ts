@@ -4,20 +4,23 @@ import { asin, atan2, cos, exp, hypot, sin } from '../../core/exact';
 import { add, addScaled, clamp, cross, dot, length, normalize, saturate, scale, smoothstep, sub, type Vec3 } from '../../core/math';
 import { subSeed } from '../../core/rng';
 import type { WorldConfig } from '../config';
+import { makeKernel } from '../kernel';
 import { BEND, C, chance, course, DROP } from '../meander';
 import { fbm } from '../noise';
+import { Terrain } from '../terrain';
 import { CLIMATE } from '../weather';
 import { buildClimate, evaporation, humidityIndex } from './climate';
 import { CubeGrid } from './grid';
 import { CH, CHANNELS, KNOT, NO_LAKE, RIVER_POINTS, RIVER_STRIDE, type Atlas, type PoiKind, type PointOfInterest } from './format';
 import { erode, findOcean, routeWater } from './hydrology';
 import { findPassing } from './passing';
-import { groundAlong, settle, walkGround, type Traced, type Walk } from './riverLevels';
+import { descend, groundAlong, settle, walkGround, type Course, type Traced, type Walk } from './riverLevels';
 import { buildTectonics, type Volcano } from './tectonics';
 
 export type Progress = (fraction: number, stage: string) => void;
 
-export function buildAtlas(config: WorldConfig, progress: Progress = () => {}): Atlas {
+/** `module` is the kernel in WebAssembly, where there is one. It is faster and changes nothing. */
+export function buildAtlas(config: WorldConfig, progress: Progress = () => {}, module: WebAssembly.Module | null = null): Atlas {
   const R = config.atlasResolution;
   progress(0.02, 'Laying out the sphere');
   const grid = new CubeGrid(R);
@@ -129,10 +132,12 @@ export function buildAtlas(config: WorldConfig, progress: Progress = () => {}): 
     climateMap: map.data, climateWidth: map.width, climateHeight: map.height,
     pois: findPois(grid, z, ocean, climate, flow, lakeV, mountain, tect.volcanoes, drain.receiver), landFraction: land / n,
   };
-  const walk = walkGround(dry);
-  const levels = settle(drain, lakeV, ocean, traced.reachOf, groundAlong(walk, traced, mountain, drain.filled));
+  const terrain = new Terrain(dry, makeKernel(module, dry));
+  const { lowest, ground } = groundAlong(terrain, traced, mountain, volcanoFor, drain.filled, lakeV);
+  const { level, held, stands } = settle(drain, lakeV, ocean, traced.reachOf, lowest);
   const { temperature, precipitation } = climate;
-  const courses = bend(levels, { mountain, temperature, precipitation, lake: lakeV, walk });
+  const along: Course = { ...traced, receiver: drain.receiver, ocean, lake: lakeV, held, stands, ground };
+  const courses = bend(level, { mountain, temperature, precipitation, lake: lakeV, terrain, along });
   const atlas: Atlas = { ...dry, ...findPassing(courses, R, config.radius), rivers: courses };
   progress(1, 'Ready');
   return atlas;
@@ -201,7 +206,9 @@ interface Country {
   temperature: Float32Array;
   precipitation: Float32Array;
   lake: Float32Array;
-  walk: Walk;
+  /** The ground without its rivers. */
+  terrain: Terrain;
+  along: Course;
 }
 
 /** An arm of a delta: its reach, the vertex whose river it carries on, and its level there. */
@@ -285,7 +292,7 @@ function traceRivers(
 
   /** Gives the courses what depends on the water level at each vertex: their own levels, and what
    *  kind of river runs there. Then the largest build deltas. */
-  const bend = (level: Float32Array, { mountain, temperature, precipitation, lake, walk }: Country): Float32Array => {
+  const bend = (level: Float32Array, { mountain, temperature, precipitation, lake, terrain, along }: Country): Float32Array => {
     const loose = new Float32Array(n);
     const split = new Float32Array(n);
     const fall = new Float32Array(n);
@@ -293,7 +300,10 @@ function traceRivers(
     const slim = new Float32Array(n);
     /** How much rubble the river brings from the mountains. */
     const load = new Float32Array(n);
-    /** Metres per kilometre. */
+    /** How freely a river swings and how much it falls in steps, by its slope in metres per
+     *  kilometre. */
+    const swings = (steep: number) => smoothstep(3, 0.3, steep);
+    const falls = (steep: number) => smoothstep(7, 14, steep);
     const slope = (c: number) => {
       const r = drain.receiver[c];
       if (r < 0) return 0;
@@ -308,7 +318,7 @@ function traceRivers(
       const w = half(flow[c]);
       slim[c] = 1 - 0.4 * smoothstep(3, 18, steep);
       load[c] = Math.max(mountain[c], u < 0 ? 0 : 0.88 * load[u]);
-      loose[c] = smoothstep(3, 0.3, steep) * smoothstep(0.32, 0.05, mountain[c]);
+      loose[c] = swings(steep) * smoothstep(0.32, 0.05, mountain[c]);
       // Rivers split where they drop the rubble of cold or bare mountains, and in wide beds of sand.
       const t = temperature[c] - 0.006 * level[c];
       const bare = Math.max(smoothstep(7, 0, t), smoothstep(0.4, 0.22, humidityIndex(precipitation[c], t)));
@@ -317,7 +327,7 @@ function traceRivers(
       split[c] = Math.max(fan * smoothstep(-0.35, 0.05, patch), 0.75 * smoothstep(220, 330, w) * smoothstep(0.05, 0.3, patch));
       loose[c] *= Math.max(0, 1 - 1.6 * split[c]);
       const still = (v: number) => v >= 0 && (ocean[v] === 1 || lake[v] !== NO_LAKE);
-      fall[c] = r < 0 || still(c) || still(r) || level[c] < 4 * DROP ? 0 : smoothstep(7, 14, steep);
+      fall[c] = r < 0 || still(c) || still(r) || level[c] < 4 * DROP ? 0 : falls(steep);
     }
     /** A value halfway along a reach, from those at the vertices. */
     const blend = (v: Float32Array, c: number, t: number, end: number) => {
@@ -336,7 +346,7 @@ function traceRivers(
       const pace = 1 + 0.35 * fbm(rivers[q], rivers[q + 1], rivers[q + 2], 60, 2, 0.5, seed + 5);
       return phase + (2 * far * pace) / (BEND.length * (rivers[b + KNOT.half] + rivers[q + KNOT.half]));
     };
-    const arms = findDeltas(level, load, walk);
+    const arms = findDeltas(level, load, walkGround(terrain));
     /** Level at which rivers part in a delta, by vertex. */
     const parting = new Map(arms.map((arm) => [arm.of, arm.top]));
     // From the headwaters down, so that bends carry on from reach to reach.
@@ -364,7 +374,28 @@ function traceRivers(
         rivers[q + KNOT.fall] = blend(fall, c, t, onward(fall, c, 0)) * (main ? 1 : 1 - t);
       }
     }
-    for (const { idx, of, top } of arms) {
+    const before = rivers.slice();
+    descend(along, terrain);
+    // Where that made them steep, rivers fall in steps and no longer swing. A knot looks at those
+    // before and after it, so that reaches agree where they meet.
+    const N = RIVER_POINTS;
+    const knot = (c: number, s: number) => reachOf[c] * RIVER_STRIDE + s * KNOT.size;
+    for (const c of list) {
+      const main = isMain(c);
+      for (let s = 0; s < N; s++) {
+        const q = knot(c, s);
+        const a = s > 0 ? q - KNOT.size : mainUp[c] < 0 ? q : knot(mainUp[c], N - 2);
+        const b = s < N - 1 ? q + KNOT.size : drain.receiver[c] < 0 || ends(c) || !main ? q : knot(drain.receiver[c], 1);
+        const L = KNOT.level;
+        if (Math.abs(rivers[a + L] - before[a + L]) < 1 && Math.abs(rivers[q + L] - before[q + L]) < 1 && Math.abs(rivers[b + L] - before[b + L]) < 1) continue;
+        const far = hypot(rivers[a] - rivers[b], rivers[a + 1] - rivers[b + 1], rivers[a + 2] - rivers[b + 2]) * cfg.radius;
+        const steep = far > 0 ? (1000 * Math.abs(rivers[a + L] - rivers[b + L])) / far : 0;
+        rivers[q + KNOT.loose] = Math.min(rivers[q + KNOT.loose], swings(steep));
+        if (rivers[a + L] >= 4 * DROP && (main || s < N - 1)) rivers[q + KNOT.fall] = Math.max(rivers[q + KNOT.fall], falls(steep));
+      }
+    }
+    for (const { idx, of } of arms) {
+      const top = rivers[reachOf[of] * RIVER_STRIDE + (RIVER_POINTS - 1) * KNOT.size + KNOT.level];
       let phase = Math.floor(chance(of + idx) * 900);
       for (let s = 0; s < RIVER_POINTS; s++) {
         const q = idx * RIVER_STRIDE + s * KNOT.size;

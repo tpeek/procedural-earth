@@ -55,23 +55,25 @@ the engine's late optimiser, code of ours on the page, and reusing tile textures
 (resting them for 20 frames changed nothing). Next: record it with Xcode's Metal system trace.
 
 Small: `npm run same-world` once hung in Chrome with nothing busy (December 2026) and passed twice
-since. Cause unknown. Every step now has a time limit and says which one got stuck.
+since. Every step now has a time limit and says which one got stuck. `npm run check -- touch` hung once
+too: Chrome had started but had no process for a page, so the site was never loaded. *Start:* `openPage()` and
+the calls of `newPage()` in `scripts/`, which wait forever; give them a limit and start Chrome again.
 
 Small: nothing handles a lost graphics context (`webglcontextlost`), which phones cause when a page
 sits in the background. The pictures of the trees would have to be taken again.
 
-Small: a dotted dark line runs along diagonal river banks from close by, where texels of river bed
-and sand alternate; and rivers under polar ice show as a dark green stripe (−81.67, −149.48).
+Small: rivers under polar ice show as a dark green stripe (74.359, −34.391, from 8 km), because rivers and
+lakes do not freeze. *Start:* `isSeaIce()` and `frozenSea` in `surface.ts`, which freeze only the sea, with the
+same change in `texelsWasm.ts`.
 
 Small: the sides of a deep, straight valley can look planed, as a straight band of bare rock, for example
 1.5 km north-east of −37.887, −98.325. The jumps where one stretch of river took over from the next are
 nearly gone (December 2026); what is left is the even slope itself. *Start:* `steep` and `rise` in `land()` in
 `ground.ts`.
 
-Small: 3 % of river stretches still cross an inlet or a lake that lies lower, on a dam up to hundreds of
-metres high (14.42, 71.26); it was 6.5 % (December 2026). A fifth of them reach a lake above the sea further
-on, which holds them up. Two thirds run to the sea and could lie lower; why they do not is not known yet.
-*Start:* `groundAlong()` and `settle()` in `riverLevels.ts`, for example at −54.085, −140.872.
+Small: 0.5 % of river stretches still cross a hollow on a dam, about 20 places per planet more than 20 m high
+(0.143, 90.244, 838 m); it was 5 % (December 2026). The hollows left are craters or narrower than the
+kilometre between two looks. *Start:* `PLACES` and `descend()` in `riverLevels.ts`.
 
 ## P1: Phase 3 and 4, realism near the ground
 

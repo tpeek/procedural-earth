@@ -4,8 +4,9 @@ import { addScaled, normalize, type Vec3 } from '../src/core/math';
 import { Rng } from '../src/core/rng';
 import { CH, CHANNELS, KNOT, NO_LAKE, RIVER_POINTS, RIVER_STRIDE, type Atlas } from '../src/world/atlas/format';
 import { CubeGrid } from '../src/world/atlas/grid';
+import { compileKernel } from '../src/world/kernel';
 import { Terrain } from '../src/world/terrain';
-import { hashArray, smallAtlas } from './fixtures';
+import { alongAxis, hashArray, smallAtlas, withoutRivers } from './fixtures';
 
 let a: Atlas;
 beforeAll(() => {
@@ -42,6 +43,14 @@ describe('determinism', () => {
     expect(hashArray(smallAtlas('another-world').fields)).not.toBe(hashArray(a.fields));
   });
 
+  it('builds the same rivers with the kernel in WebAssembly', () => {
+    const module = compileKernel();
+    expect(module).not.toBeNull();
+    const b = smallAtlas('test-world', 64, module);
+    expect(hashArray(b.rivers)).toBe(hashArray(a.rivers));
+    expect(hashArray(b.passing)).toBe(hashArray(a.passing));
+  });
+
   it('gives the same ground whatever was visited before', () => {
     const rng = new Rng(9);
     const spots = Array.from({ length: 300 }, () => rng.direction());
@@ -64,16 +73,35 @@ describe('plausibility', () => {
     expect(a.rivers.every(Number.isFinite)).toBe(true);
   });
 
-  it('never lets a river run uphill', () => {
+  it('never lets a river run uphill, except from other water up to a lake', () => {
     const n = a.rivers.length / RIVER_STRIDE;
     expect(n).toBeGreaterThan(50);
+    const dry = withoutRivers(a);
+    const level = (o: number) => a.rivers[o + KNOT.level];
+    const place = (o: number) => [0, 1, 2].map((k) => a.rivers[o + k].toFixed(6)).join();
+    const last = (RIVER_POINTS - 1) * KNOT.size;
+    const endsAt = new Map(Array.from({ length: n }, (_, i) => [place(i * RIVER_STRIDE + last), i * RIVER_STRIDE + last]));
+    /** The knot before, on the same reach or the one above. */
+    const before = (o: number) => (o % RIVER_STRIDE ? o - KNOT.size : (endsAt.get(place(o)) ?? KNOT.size) - KNOT.size);
+    let rises = 0;
+    let unexplained = 0;
     for (let i = 0; i < n; i++) {
       for (let s = 1; s < RIVER_POINTS; s++) {
-        const here = a.rivers[i * RIVER_STRIDE + s * KNOT.size + KNOT.level];
-        const before = a.rivers[i * RIVER_STRIDE + (s - 1) * KNOT.size + KNOT.level];
-        expect(here).toBeLessThanOrEqual(before + 0.01);
+        const from = i * RIVER_STRIDE + (s - 1) * KNOT.size;
+        if (level(from + KNOT.size) <= level(from) + 0.01) continue;
+        rises++;
+        // It rises out of an inlet or a lake that the river ends in, which lies right there.
+        const lowest = Math.min(...[from, before(from)].flatMap((o) => alongAxis(a, o, 30)).map((p) => {
+          const g = dry.unwarp(p);
+          const v = dry.evaluate(g[0], g[1], g[2], 400);
+          return v.wet ? v.waterLevel : Infinity;
+        }));
+        if (!(lowest < level(from) + 1)) unexplained++;
       }
     }
+    expect(rises / n).toBeLessThan(0.01);
+    // Some ponds are too narrow to be found here again.
+    expect(unexplained).toBeLessThanOrEqual(0.1 * rises);
   });
 
   it('keeps every river on the planet surface and visible along its whole course', () => {

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { cross, normalize, type Vec3 } from '../src/core/math';
-import { KNOT, NO_LAKE, RIVER_STRIDE } from '../src/world/atlas/format';
+import { KNOT, NO_LAKE, RIVER_POINTS, RIVER_STRIDE } from '../src/world/atlas/format';
 import type { Drainage } from '../src/world/atlas/hydrology';
 import { settle } from '../src/world/atlas/riverLevels';
 import { compileKernel, makeKernel } from '../src/world/kernel';
 import { Terrain } from '../src/world/terrain';
-import { smallAtlas } from './fixtures';
+import { alongAxis, smallAtlas, withoutRivers } from './fixtures';
 
 const RADIUS = 6_371_000;
 
@@ -22,7 +22,7 @@ describe('river levels', () => {
       order: Int32Array.from({ length: n }, (_, i) => i), orderCount: n, receiver: Int32Array.from({ length: n + 1 }, (_, i) => (i === n ? -1 : i ? i - 1 : n)),
       filled: Float32Array.from([...filled, 0]),
     } as unknown as Drainage;
-    return [...settle(drain, lake, ocean, Int32Array.from({ length: n + 1 }, (_, i) => (i < n ? i : -1)), Float32Array.from(ground))].slice(0, n);
+    return [...settle(drain, lake, ocean, Int32Array.from({ length: n + 1 }, (_, i) => (i < n ? i : -1)), Float32Array.from(ground)).level].slice(0, n);
   };
 
   it('follow the ground down where the atlas is too high', () => {
@@ -46,6 +46,58 @@ describe('river levels', () => {
     expect(level[2]).toBeGreaterThan(500);
     expect(level[3]).toBeGreaterThan(500);
     expect(level[0]).toBeGreaterThan(0);
+  });
+});
+
+describe('rivers and the water they cross', () => {
+  const module = compileKernel();
+  const atlas = smallAtlas('meridian', 128, module);
+  const { rivers } = atlas;
+  const dry = withoutRivers(atlas);
+  const level = (o: number) => rivers[o + KNOT.level];
+
+  it('do not stand on dams', () => {
+    let places = 0;
+    let high = 0;
+    let dams = 0;
+    let walls = 0;
+    for (let o = 0; o < rivers.length; o += 3 * RIVER_STRIDE) {
+      for (let s = 0; s < RIVER_POINTS - 1; s++) {
+        const k = o + s * KNOT.size;
+        // Deltas build land into the sea on purpose.
+        if (rivers[k + KNOT.built] > 0 || rivers[k + KNOT.size + KNOT.built] > 0) continue;
+        alongAxis(atlas, k, 4).forEach((p, i) => {
+          places++;
+          const z = level(k) + ((level(k + KNOT.size) - level(k)) * (i + 0.5)) / 4;
+          if (z < 20) return;
+          const g = dry.unwarp(p);
+          const v = dry.evaluate(g[0], g[1], g[2], 400);
+          high++;
+          if (v.wet && z > v.waterLevel + 20) dams++;
+          if (z > Math.max(0, v.surface) + 100) walls++;
+        });
+      }
+    }
+    expect(high).toBeGreaterThan(20_000);
+    expect(dams / places).toBeLessThan(0.001);
+    expect(walls / places).toBeLessThan(0.02);
+  });
+
+  it('agree on their level where they meet', () => {
+    const met = new Map<string, number>();
+    let count = 0;
+    for (let o = 0; o < rivers.length; o += RIVER_STRIDE) {
+      for (const k of [o, o + (RIVER_POINTS - 1) * KNOT.size]) {
+        const place = [0, 1, 2].map((q) => rivers[k + q].toFixed(6)).join();
+        const other = met.get(place);
+        if (other === undefined) met.set(place, level(k));
+        else {
+          count++;
+          expect(Math.abs(level(k) - other)).toBeLessThan(0.1);
+        }
+      }
+    }
+    expect(count).toBeGreaterThan(1000);
   });
 });
 

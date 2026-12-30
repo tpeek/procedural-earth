@@ -204,4 +204,46 @@ describe('rivers of a world', () => {
     expect(cuts(kinds(true), 1500)).toBeLessThan(0.01);
     expect(cuts(kinds(false), 1500)).toBeLessThan(0.01);
   });
+
+  it('have banks that slope down to the water, without a rim of another colour', () => {
+    const rng = new Rng(71);
+    const [step, spacing] = [0.25, 1.2];
+    let edges = 0;
+    let steps = 0;
+    let rims = 0;
+    for (let k = 0; k < 1200; k++) {
+      const i = Math.floor(rng.next() * reaches);
+      const s = Math.floor(rng.next() * (RIVER_POINTS - 1));
+      const [a, b, u] = [place(i, s), place(i, s + 1), rng.next()];
+      const half = Math.max(knot(i, s, KNOT.half), knot(i, s + 1, KNOT.half));
+      if (half < 30) continue;
+      const width = beltOf(half, knot(i, s, KNOT.loose), knot(i, s, KNOT.split), 0) + 500;
+      const g = terrain.unwarp(normalize([0, 1, 2].map((q) => a[q] + (b[q] - a[q]) * u) as Vec3));
+      const across = normalize(cross(g, sub(terrain.unwarp(b), terrain.unwarp(a))));
+      const at = (m: number) => {
+        const p = normalize(addScaled(g, across, m / RADIUS));
+        return { ...terrain.evaluate(p[0], p[1], p[2], spacing) };
+      };
+      // From the water of the river to the first dry ground beside it.
+      const river = (m: number) => ((v) => v.wet && v.riparian > 0.9 && v.waterLevel > 0.5)(at(m));
+      const hop = half / 3;
+      let m = -width;
+      while (m < width && !river(m)) m += hop;
+      while (m < width && at(m).wet) m += hop;
+      if (m >= width) continue;
+      let [lo, hi] = [m - hop, m];
+      while (hi - lo > step / 4) {
+        const mid = (lo + hi) / 2;
+        if (at(mid).wet) lo = mid;
+        else hi = mid;
+      }
+      edges++;
+      const bank = Array.from({ length: 12 }, (_, n) => at(hi + n * step));
+      if (bank[0].height - bank[0].waterLevel > 0.5) steps++;
+      if (bank[0].strand < 0.1 && bank.some((v) => !v.wet && v.strand > 0.9)) rims++;
+    }
+    expect(edges).toBeGreaterThan(300);
+    expect(steps / edges).toBeLessThan(0.02);
+    expect(rims / edges).toBeLessThan(0.02);
+  });
 });

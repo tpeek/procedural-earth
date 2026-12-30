@@ -52,7 +52,7 @@ and time, so copying it shares the exact place.
 A planet is built in two stages, because rivers and rain need to know about whole
 continents while a hillside must appear in milliseconds.
 
-**1. The atlas (once per seed, about 4 s in a worker).** A coarse simulation on a cube grid
+**1. The atlas (once per seed, about 5 s in a worker).** A coarse simulation on a cube grid
 with cells about 40 km wide: plates and crust, uplift, volcanoes, river erosion, drainage,
 winds, rainfall and temperature. It yields smooth fields plus lists of rivers, lakes and
 places worth visiting. This is why rivers run downhill to the sea, deserts sit behind
@@ -202,9 +202,13 @@ Some decisions worth knowing before changing things:
   `ground.ts` levels the hills there and `saltFlat()` in `surface.ts` colours it.
 - **Rivers find their level in the real ground.** The atlas knows heights every 40 km, but mountain
   detail moves the ground by more than a kilometre in between. Rivers that kept the atlas level ran
-  along the top of walls or at the bottom of shafts. `riverLevels.ts` looks at the ground along
-  every mountain river, and along those near the coast for inlets of the sea, then lowers the water where
-  needed, never uphill and never below the lake or sea it feeds. It adds 0.3 to 0.5 s to the atlas on battery. The river part of `land()` in
+  along the top of walls or at the bottom of shafts. `riverLevels.ts` gives every point of a river, 8 km
+  apart, a level of its own. It looks at the ground there, and every kilometre in between for inlets,
+  lakes and deep hollows, and lowers the water where needed, never below the lake or sea it feeds. When
+  it looked only at the points and drew straight lines between the grid's vertices, one stretch in 20
+  crossed other water on a dam, up to a kilometre high. A river runs uphill in one case only: a lake further on
+  lies higher than an inlet on the way, so the lake drains back toward the inlet. Looking this closely makes
+  the page load 0.8 s later, 5.5 s instead of 4.7 s in Chrome on battery. The river part of `land()` in
   `ground.ts` then widens deep valleys until nearly all sides stay below 70°, and lets every river
   nearby shape the ground, so that valleys meet without steps. `tests/valleys.test.ts` holds the limits.
 - **The atlas draws the axis of a river, the ground its course.** An atlas river has a point every 8 km
@@ -214,6 +218,9 @@ Some decisions worth knowing before changing things:
   adds sandbars inside the bends, braids, falls and the plains of deltas. Bends belong to flat land,
   braids to steep rivers full of rubble, falls to hard steps. Waterfalls lie at the same heights
   everywhere, so rivers that meet agree on where they are.
+- **Banks slope over 6 m.** A step from one sample to the next turns a diagonal bank into a staircase, and a
+  strip of ground thinner than a sample into dashes. So banks run down to 15 cm above the water, and
+  the bars of a river that hardly splits stay below it.
 - **Deltas are more rivers.** Where a large river reaches the sea, `traceRivers()` in `buildAtlas.ts` ends it
   some way inland and adds up to five arms from there. Each builds a strip of land with an uneven
   edge, which is there whichever river is nearest. Other mouths widen toward the sea.
@@ -488,8 +495,7 @@ coast at 49 instead of 54, at 90 % of the resolution.
   no tides and no whitecaps on the open sea.
 - **Rivers** wind, split, fall and build deltas, but there are no oxbow lakes, no mist over waterfalls, and
   their water does not visibly flow. Every braid has the same kind of pattern. About one river stretch in
-  30 crosses an inlet or a lake that lies lower, on a dam. Diagonal banks can show steps or a dotted
-  dark line from close by.
+  200 still crosses a narrow hollow or a crater on a dam.
 - **Dry hills** can still show a faint star of gullies here and there from about 200 km up.
 - **Tiles sharpen gradually.** After a long jump the middle is sharp within about a second on the
   Mac above, fade included, but the edges take up to twice as long with few workers or in large

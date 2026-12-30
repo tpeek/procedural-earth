@@ -211,6 +211,9 @@ export const SHORE = 9;
 export const RAGGED = 22;
 /** Height of a river's banks above its water, metres. */
 export const BANK = 1.6;
+/** Width over which banks slope down to the water, metres, and the spacings between which that
+ *  begins to show. As a step from one sample to the next, a diagonal bank would be a staircase. */
+export const BRIM = { width: 6, from: 4, full: 1.5 } as const;
 
 /** How far a point lies downstream of a knot. */
 function planeAt(rv: Float32Array, o: number, x: number, y: number, z: number): number {
@@ -305,6 +308,7 @@ export function land(F: Float64Array, ints: Int32Array, atlas: AtlasMemory, from
   const spacing = F[AT.land + LAND.spacing];
   const benches = F[AT.land + LAND.bench];
   const coast = F[AT.land + LAND.coast];
+  const brim = BRIM.width * smoothstep(BRIM.from, BRIM.full, spacing);
   for (let i = from; i < to; i++) {
     const wx = F[i] + F[st + S.dx + i];
     const wy = F[BATCH + i] + F[st + S.dy + i];
@@ -574,22 +578,26 @@ export function land(F: Float64Array, ints: Int32Array, atlas: AtlasMemory, from
             h += more - Math.min(more, SHORE) * (1 - dry) - cut;
             // Sand builds up on the inside of bends, from under water to the height of the bank.
             const bar = r < 0 ? near.bend * bw * 1.3 : 0;
-            if (bar > 0 && past < bar && h > bz) {
-              h += (bz + 0.15 - h) * (1 - smoothstep(0, bar, past)) * firm;
-              strand = smoothstep(bar, bar * 0.7, past) * (1 - narrow);
+            const slope = Math.max(bar, brim);
+            if (past < slope && h > bz) {
+              h += (bz + 0.15 - h) * (1 - smoothstep(0, slope, past)) * firm;
+              if (past < bar) strand = smoothstep(bar, bar * 0.7, past) * (1 - narrow);
             }
             // Farther off, the ground answers to the sea again.
             if (!wet && past < bw + 3 * spacing) level = Math.max(level, Math.min(bz, h - 0.05));
             wet = h < level;
           } else {
             const deep = (2.2 + 0.018 * bw) * (1 - r * r) * (1 + 0.6 * near.bend * r);
-            const bed = bz - deep + near.braid * (deep + near.bars);
+            // Where a river hardly splits, its bars stay under water. A rim of land right at the
+            // bank would be thinner than a sample and break into dashes.
+            const rise = near.braid * near.bars * smoothstep(0.1, 0.35, near.braid) - (1 - near.braid) * deep;
+            const bed = bz + rise;
             const change = (narrow > 0.5 ? bz + BANK : bed) - h;
             // Into land that rivers have built, the channel only cuts.
             h += (raised > 0 ? Math.min(0, change) : change) * firm;
             level = bz * firm;
             wet = h < level;
-            strand = wet ? smoothstep(0.02, 0.25, near.rush) : near.braid * smoothstep(1.7, 1.1, near.bars);
+            strand = wet ? smoothstep(0.02, 0.25, near.rush) : smoothstep(1.7, 1.1, rise) * (1 - narrow);
           }
           // Sub-sample channels tint the ground instead of vanishing or aliasing.
           const reachPx = Math.max(bw, spacing * 0.75);

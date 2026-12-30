@@ -10,7 +10,7 @@ import {
 } from '../core/wasm';
 import { CH, CHANNELS, KNOT, NO_LAKE, RIVER_POINTS, RIVER_STRIDE } from './atlas/format';
 import { BALL, HEAD, NEAR } from './atlasMemory';
-import { BANK, BARS, BENCH, CALM, FRAY, LEVELLED, RAGGED, SHORE, SOFT, SOURCE, STEEP, TAME, THREAD, TRY, YIELD } from './ground';
+import { BANK, BARS, BENCH, BRIM, CALM, FRAY, LEVELLED, RAGGED, SHORE, SOFT, SOURCE, STEEP, TAME, THREAD, TRY, YIELD } from './ground';
 import { AT, ATLAS_START, BATCH, CELL, DUNE, GRID_START, LAND, MEANDER, OUT, S } from './layout';
 import { BEND, BRAID, BRINK, CHURN, DROP, LEAN, LOOP, PLAIN, ROUND, SIZE } from './meander';
 import { gnoise } from './octavesWasm';
@@ -253,19 +253,21 @@ export function buildLand(): Func {
           const more = fn.let(sub(lift, raised));
           const ground = fn.let(add(h, sub(sub(more, mul(pmin(more, pair(SHORE)), sub(ONE, dry))), cut)));
           const bar = fn.let(and(product(bend, bw, pair(1.3)), lt(r, ZERO)));
-          const sandy = fn.let(and(and(gt(bar, ZERO), lt(past, bar)), gt(ground, bz)));
-          const sunk = add(ground, product(sub(add(bz, pair(0.15)), ground), sub(ONE, ramp(ZERO, bar, past)), firm));
-          fn.set(ground, choose(sunk, ground, sandy));
-          const bare = and(mul(ramp(bar, fn.let(mul(bar, pair(0.7))), past), sub(ONE, narrow)), sandy);
+          const slope = fn.let(pmax(bar, mul(pair(BRIM.width), ramp(BRIM.from, BRIM.full, spacing))));
+          const close = fn.let(and(lt(past, slope), gt(ground, bz)));
+          const sunk = add(ground, product(sub(add(bz, pair(0.15)), ground), sub(ONE, ramp(ZERO, slope, past)), firm));
+          fn.set(ground, choose(sunk, ground, close));
+          const bare = and(mul(ramp(bar, fn.let(mul(bar, pair(0.7))), past), sub(ONE, narrow)), and(close, lt(past, bar)));
           const table = fn.let(choose(level, pmax(level, pmin(bz, sub(ground, pair(0.05)))), or(wet, le(add(bw, mul(pair(3), spacing)), past))));
           // On the river.
           const deep = fn.let(product(add(pair(2.2), mul(pair(0.018), bw)), sub(ONE, mul(r, r)), add(ONE, product(pair(0.6), bend, r))));
-          const bed = add(sub(bz, deep), mul(braid, add(deep, bars)));
+          const rise = fn.let(sub(mul(mul(braid, bars), ramp(0.1, 0.35, braid)), mul(sub(ONE, braid), deep)));
+          const bed = add(bz, rise);
           const change = fn.let(sub(choose(add(bz, pair(BANK)), bed, gt(narrow, pair(0.5))), h));
           const course = fn.let(add(h, mul(choose(pmin(ZERO, change), change, grown), firm)));
           const water = fn.let(mul(bz, firm));
           const afloat = fn.let(lt(course, water));
-          const gravel = choose(ramp(0.02, 0.25, rush), mul(braid, ramp(1.7, 1.1, bars)), afloat);
+          const gravel = choose(ramp(0.02, 0.25, rush), mul(ramp(1.7, 1.1, rise), sub(ONE, narrow)), afloat);
 
           raise(choose(ground, course, onLand), clear);
           fn.set(strand, and(choose(bare, gravel, onLand), clear));
