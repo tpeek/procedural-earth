@@ -19,7 +19,7 @@ export function blank(key: TileKey): TileData {
   const at = (i: number, j: number) => scale(faceToDir(key.face, -1 + (2 * (key.ix + i)) / n, -1 + (2 * (key.iy + j)) / n), R);
   const center = at(0.5, 0.5);
   return {
-    key, center, boundRadius: Math.max(length(sub(at(0, 0), center)), length(sub(at(1, 0), center))), minHeight: 0, maxHeight: 0,
+    key, center, boundRadius: Math.max(length(sub(at(0, 0), center)), length(sub(at(1, 0), center))), minHeight: 0, maxHeight: 0, dry: true,
     heights: new Float32Array(9), position: new Float32Array(51), morph: new Float32Array(51), index: new Uint16Array(72),
     color: new Uint8Array(100), trees: null, undergrowth: null, data: new Uint16Array(100),
   };

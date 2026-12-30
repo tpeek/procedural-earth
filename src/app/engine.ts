@@ -14,6 +14,8 @@ import { PlantArt } from '../render/trees/forest';
 import type { PlantKinds } from '../render/trees/plantKinds';
 import { TREES } from '../render/trees/treeModels';
 import { Drops } from '../render/weather/drops';
+import { Mirror } from '../render/water/mirror';
+import { WAVES_LOST } from '../render/water/waves';
 import type { TileNode, ViewPoint } from '../terrain/quadtree';
 import { generateAtlas } from '../workers/worldService';
 import type { Progress } from '../world/atlas/buildAtlas';
@@ -57,6 +59,7 @@ export class Engine {
   readonly post: PostProcess;
   readonly volume: CloudVolume;
   private readonly drops: Drops;
+  private readonly mirror: Mirror;
   private readonly art: { [K in keyof Flora]: PlantArt | null } = { trees: null, undergrowth: null };
   private last = 0;
   private generation = 0;
@@ -88,6 +91,7 @@ export class Engine {
     this.globals.uBillows.value = createBillowTexture();
     this.volume = new CloudVolume(this.globals, this.view);
     this.drops = new Drops(this.globals, this.view);
+    this.mirror = new Mirror(this.globals, this.view);
     this.camera.matrixAutoUpdate = false;
     this.camera.matrixWorldAutoUpdate = false;
     this.resize();
@@ -157,6 +161,8 @@ export class Engine {
     this.renderer.setSize(width, height, false);
     this.post.setSize(width, height, samplesFor(q.msaa, density));
     this.drops.count = q.drops;
+    this.mirror.steps = q.mirror;
+    this.mirror.setSize(this.post.target.width, this.post.target.height);
     // About as large to the eye on a dense screen as on others, which saves many rays there.
     this.volume.setSize(width, height, { ...q.clouds, coarse: Math.max(q.clouds.coarse, Math.min(3, Math.round(q.clouds.coarse * this.pixelRatio))) });
   }
@@ -261,7 +267,9 @@ export class Engine {
     world.terrain.carriersNear(eye, SHRUBS_AROUND, UNDERGROWTH_LEVEL, this.beside);
     world.undergrowth.update(world.terrain.finest, this.beside, eye, view.splitFactor, dt);
     const ground = world.terrain.heightAt(upDir);
+    world.terrain.lively = this.mirror.wanted(altitude - ground) || (altitude - ground) * this.globals.uPixelAngle.value < WAVES_LOST;
     world.wind.update(eye, dt);
+    world.sea.update(eye, altitude - ground, dt);
     world.probe.update(eye, ground);
     world.cover.update(world.terrain.finest, world.terrain.look, eye, view.planes, dt);
     const { drawn } = world.shadows;
@@ -272,18 +280,25 @@ export class Engine {
     const picture = this.post.target;
     // Once at the start as well: shaders take a while to compile, which nobody notices then.
     const clouded = near > 0 || !this.volume.rehearsed;
-    picture.resolveDepthBuffer = clouded;
+    const mirrored = (world.terrain.watery && this.mirror.wanted(altitude - ground)) || !this.mirror.rehearsed;
+    picture.resolveDepthBuffer = clouded || mirrored;
+    this.mirror.aim(eye, altitude - ground);
     this.renderer.setRenderTarget(picture);
     this.renderer.render(world.scene, cam);
     if (clouded) {
       this.volume.render(this.renderer, picture, eye, nav.state.range, cam, near, dt);
+      if (mirrored) this.mirror.keep(this.renderer, near > 0 ? this.volume.target.texture : picture.texture, picture.depthTexture, cam, eye);
       this.drops.render(this.renderer, this.volume.target, picture.depthTexture, cam, eye, altitude - ground, dt);
       if (world.clouds.over.visible) {
         this.renderer.autoClear = false;
         this.renderer.render(world.clouds.over, cam);
         this.renderer.autoClear = true;
       }
-    } else this.volume.reset();
+    } else {
+      this.volume.reset();
+      if (mirrored) this.mirror.keep(this.renderer, picture.texture, picture.depthTexture, cam, eye);
+    }
+    if (!mirrored) this.mirror.reset();
     this.post.render(this.renderer, near > 0 ? this.volume.target : picture);
     clearRetired(this.renderer.getContext() as WebGL2RenderingContext, performance.now());
   }

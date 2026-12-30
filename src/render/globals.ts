@@ -1,7 +1,9 @@
 /** Uniforms shared by reference across every material. Update once per frame. */
 import * as THREE from 'three';
 import { MAX_SHADOW_MAPS } from '../terrain/shadowFrames';
+import { SHORE_REACH } from '../world/shoreMap';
 import { SQUARES } from './trees/treeFrames';
+import { SWELL } from './water/waves';
 
 /** The camera, for passes that cover the whole picture. */
 export interface ViewUniforms {
@@ -68,6 +70,17 @@ export interface Globals {
   uTreeFoot: THREE.IUniform<THREE.Vector3[]>;
   /** Distance at which grass ends, metres; 0 without any. See `cover/`. */
   uCover: THREE.IUniform<number>;
+  /** Shores and waves around the camera; see `water/`. */
+  uShoreMap: THREE.IUniform<THREE.Texture | null>;
+  uShoreX: THREE.IUniform<THREE.Vector4[]>;
+  uShoreY: THREE.IUniform<THREE.Vector4[]>;
+  uShoreOn: THREE.IUniform<THREE.Vector2>;
+  uSwell: THREE.IUniform<THREE.Vector4[]>;
+  uMirror: THREE.IUniform<THREE.Texture | null>;
+  uMirrorViewProj: THREE.IUniform<THREE.Matrix4>;
+  uMirrorRay: THREE.IUniform<THREE.Matrix3>;
+  uMirrorMoved: THREE.IUniform<THREE.Vector3>;
+  uMirrorOn: THREE.IUniform<THREE.Vector2>;
   /** The breeze; see `wind.ts`. */
   uWind: THREE.IUniform<THREE.Vector3>;
   uGust: THREE.IUniform<THREE.Vector3>;
@@ -124,6 +137,16 @@ export function createGlobals(radius: number): Globals {
     uTreeInfo: { value: Array.from({ length: SQUARES }, () => new THREE.Vector3()) },
     uTreeFoot: { value: Array.from({ length: SQUARES }, () => new THREE.Vector3()) },
     uCover: { value: 0 },
+    uShoreMap: { value: null },
+    uShoreX: perMap(SHORE_REACH.length),
+    uShoreY: perMap(SHORE_REACH.length),
+    uShoreOn: { value: new THREE.Vector2() },
+    uSwell: perMap(SWELL.length),
+    uMirror: { value: null },
+    uMirrorViewProj: { value: new THREE.Matrix4() },
+    uMirrorRay: { value: new THREE.Matrix3() },
+    uMirrorMoved: { value: new THREE.Vector3() },
+    uMirrorOn: { value: new THREE.Vector2() },
     uWind: { value: new THREE.Vector3(1, 0, 0) },
     uGust: { value: new THREE.Vector3() },
     uProbeSun: { value: null },

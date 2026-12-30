@@ -97,6 +97,7 @@ seed ─▶ atlas worker ─▶ Atlas ─▶ tile workers ─▶ TileData ─▶
 | `src/render` | Materials, atmosphere, stars, exposure |
 | `src/render/clouds` | The weather map, the shape of clouds, and drawing them as sheets from afar and as a volume from close by |
 | `src/render/weather` | Haze, fog in the valleys, and raindrops and snowflakes around the camera |
+| `src/render/water` | Swell and breakers, the shore they follow, and what water reflects |
 | `src/render/trees` | Models of five kinds of tree, pictures of them, and drawing the woods |
 | `src/render/cover` | What covers the ground near the eye: grass, stones, and the models of shrubs, ferns and rocks |
 | `src/nav` | Camera, input, flights, discovery mode |
@@ -138,6 +139,25 @@ Some decisions worth knowing before changing things:
   where one saw them from orbit. `rainfall()` and `lowCover()` exist twice, in `shape.ts` for the shaders
   and in `clouds/weather.ts` for the page, which reads a small copy of the map (`CoverMap`) to grey the air
   below a closed cover and to name the weather in the readout. Temperature turns rain into snow.
+- **Waves turn toward the shore.** A tile cannot see a coast beyond its own edge, so a worker measures how
+  far every spot is from the shore, which way that lies, and how open the water is (`shoreMap.ts`, about
+  50 ms): 1 km around the camera in steps of 8 m, and 6 km in steps of 48 m. Breakers follow those
+  distances in `water/waves.ts`. They spill over where the water is about as deep as they are high, and are
+  high on open coasts, low in bays and absent on ponds. The swell offshore runs with the prevailing
+  wind that also shaped the climate. Its phase is kept at the camera, because flat waves do not fit around
+  a globe. Within 360 m the surface itself rises and falls; farther off only its light does.
+- **Water mirrors the last picture.** `water/mirror.ts` keeps it at half size with its distances, and a reflected
+  ray is followed through it. Only what rises above the waves counts, or the sea would mirror itself. What
+  lies outside the picture gives way to what is at its edge, and farther off to an even sky. The rougher the
+  water, the taller something nearby has to be to show in it, so the open sea need not search at all.
+- **Noise has to join between tiles.** Each tile knows its place in a repeating noise, so a pattern only runs
+  on where whole waves fit into that repeat. `fit()` gives the nearest wavelength that does; use it for every
+  pattern that is read relative to a tile. Straight lines on the sea came from this, and
+  `tests/water.test.ts` finds wavelengths without it.
+- **Tiles leave out what they do not need.** Code slows a graphics chip down even where it does not run, so the
+  ground shader comes in three versions: for tiles without water, for tiles with water seen from so high up
+  that no wave shows, and in full. The worker says whether a tile is dry. All three compile while the page
+  loads, and `npm run check -- water` compares their pictures.
 - **Fog lies in valleys, and where those are is worked out from the ground.** Near the ground the page asks a
   worker for a map of 96 × 96 km (`fogMap.ts`, about 50 ms): the height of the valley floors, and how deep fog
   fills them. Both depend on the place only, so a valley looks the same from wherever the map was made.
@@ -251,7 +271,7 @@ Some decisions worth knowing before changing things:
 ## Tests and tools
 
 ```bash
-npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, rivers, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, climate, hours and places of fog, mipmaps, loading order, worker pool, deleting shaders, navigation, links
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, rivers, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, climate, hours and places of fog, distances to the shore, waves, mipmaps, loading order, worker pool, deleting shaders, navigation, links
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
@@ -259,6 +279,7 @@ npm run check -- shadows       # shadow maps against rays followed to the sun, t
 npm run check -- plants        # grass, stones and shrubs where they belong, moving in the wind, without piling up memory
 npm run check -- clouds        # near clouds match far ones, stay behind trees, leave no trails, part around a resting camera
 npm run check -- weather       # fog at dawn and not at noon, haze by climate, rain and snow under thick cloud only
+npm run check -- water         # waves break on open beaches only, rivers mirror the woods beside them, every version of the ground shader draws the same
 npm run check -- soak          # accelerated discovery; watches memory and clearance
 npm run check -- touch         # real multi-touch events on a phone-sized page (Chrome only)
 npm run same-world             # is it the same planet in three browsers, in WebAssembly and in TypeScript?
@@ -425,7 +446,24 @@ this one, in turns (Chrome, High, 1280 × 800, on battery in Low Power Mode, oth
 | Tundra in falling snow | 23.4 ms | 25.9 ms |
 
 At eye level neither version reaches 60 frames a second at full resolution in that mode, so
-`npm run check -- frames` can fail there. Mains power has not been measured.
+`npm run check -- frames` can fail there.
+
+Water makes a frame up to 4.5 ms longer, most of all where a coast fills the view. Whole frames, the version
+before it against this one, in turns (Chrome, High, 1280 × 800, on mains power, other programs running):
+
+| View | Before | With waves and reflections |
+| --- | --- | --- |
+| Orbit | 10.8 ms | 10.2 ms |
+| Mountain slope at eye level, no water near | 18.4 ms | 19.5 ms |
+| Valley with a river, 4 km away | 18.0 ms | 20.1 ms |
+| River that mirrors a forest, eye level | 18.4 ms | 21.0 ms |
+| Open sea, 60 m up | 16.7 ms | 20.1 ms |
+| Rocky cove with surf, eye level | 17.4 ms | 21.6 ms |
+| Forest coast, 1.5 km away | 21.2 ms | 25.6 ms |
+
+These frames wait for the graphics chip to finish, which takes longer than drawing them one after another.
+With the governor on, as visitors have it, the cove ran at 60 frames a second in both versions, and the forest
+coast at 49 instead of 54, at 90 % of the resolution.
 
 ## Current limitations
 
@@ -444,6 +482,10 @@ At eye level neither version reaches 60 frames a second at full resolution in th
   thunder, wind or a front passing. Fog lies only in valleys; there is none over the sea. Rain and fog in
   sight reach 170 km at most. Wet ground, puddles and fresh snow appear and vanish with the cloud above,
   and snow settles on the ground but not on trees, grass or rocks. Rivers and lakes do not freeze or swell.
+- **Water** reflects only what is in the picture: looking down at a lake, it shows an even sky instead of the
+  mountains behind you. Rough water mirrors the sky and the horizon but nothing nearby, and Low quality has no
+  reflections. Waves rise only within 360 m of the camera and pass through rocks without a splash. There are
+  no tides and no whitecaps on the open sea.
 - **Rivers** wind, split, fall and build deltas, but there are no oxbow lakes, no mist over waterfalls, and
   their water does not visibly flow. Every braid has the same kind of pattern. About one river stretch in
   30 crosses an inlet or a lake that lies lower, on a dam. Diagonal banks can show steps or a dotted

@@ -15,6 +15,7 @@ import { Sky } from '../render/sky';
 import { Forest, type PlantArt } from '../render/trees/forest';
 import { TreeShadows } from '../render/trees/treeShadows';
 import { Weather } from '../render/weather/weather';
+import { Sea } from '../render/water/sea';
 import { Wind } from '../render/wind';
 import { MAX_LEVEL } from '../terrain/quadtree';
 import { TerrainRenderer } from '../terrain/terrainRenderer';
@@ -43,6 +44,7 @@ export class World {
   readonly probe: LightProbe;
   readonly wind: Wind;
   readonly weather: Weather;
+  readonly sea: Sea;
   readonly clouds: CloudDecks;
   readonly sky: Sky;
   readonly nav: Navigator;
@@ -65,7 +67,7 @@ export class World {
       options: { texels: quality.texels, quads: quality.quads },
       cacheSize: quality.cacheSize, anisotropy: quality.anisotropy, uploadsPerFrame: 8,
     });
-    this.terrain.material.tile.uAirSteps.value = quality.airSteps;
+    this.terrain.materials.tile.uAirSteps.value = quality.airSteps;
     this.shadows = new GroundShadows(renderer, globals, quality.shadows, this.radius, quality.quads);
     this.forest = new Forest(flora.trees, globals, view.uLogFC, quality.trees, quality.msaa > 0, (t) => t.trees, MAX_TREES, false);
     this.undergrowth = new Forest(flora.undergrowth, globals, view.uLogFC, quality.undergrowth, quality.msaa > 0, (t) => t.undergrowth, MAX_UNDERGROWTH, true);
@@ -74,6 +76,7 @@ export class World {
     this.probe = new LightProbe(renderer, globals);
     this.wind = new Wind(globals);
     this.weather = new Weather(globals, atlas, this.pool, CoverMap.read(renderer, atlas));
+    this.sea = new Sea(globals, atlas.config.radius, this.pool);
     this.terrain.treeReach = (node, splitFactor) => this.forest.reach(node, splitFactor);
     this.clouds = new CloudDecks(globals, view);
     this.sky = new Sky(globals, view, subSeed(atlas.config.seed, 'stars'));
@@ -93,6 +96,7 @@ export class World {
     this.cover.dispose();
     this.probe.dispose();
     this.weather.dispose();
+    this.sea.dispose();
     this.clouds.dispose();
     this.sky.dispose();
     this.cloudMap.dispose();

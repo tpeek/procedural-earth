@@ -93,8 +93,10 @@ on, which holds them up. Two thirds run to the sea and could lie lower; why they
    are done (December 2026). Left: snow on trees and rocks, fog banks over cold sea, rainbows, storms with
    lightning, wind that follows the weather, and arriving at places while their weather is worth seeing (with
    item 10). *Start:* `marchMist()` in `src/render/clouds/volume.ts` and `src/render/weather/`.
-8. **Water.** Shore breakers, swell from wind direction, reflections of nearby terrain. Small: from
-   low above the open sea, a straight edge between two tiles can show (6.627, 131.975 from 60 m).
+8. **Water, the rest.** Swell by wind, breakers that follow the shore, wet sand, light on the bed and
+   reflections are done (December 2026), and the straight edges between tiles on the sea are gone. Left:
+   whitecaps in strong wind, spray on rocks, tides, reflections of what lies outside the picture, and reefs
+   and weed on the bed. *Start:* `src/render/water/`.
 9. **Glaciers and volcanoes.** Flow bands, crevasses and moraines; lava fields and calderas.
 
 ## P2: Phase 5, discovery

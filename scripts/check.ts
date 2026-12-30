@@ -1,5 +1,5 @@
 /** Browser checks against a running dev or preview server.
- *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | clouds | weather | touch | soak   (each takes about a minute)
+ *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | clouds | weather | water | touch | soak   (each takes about a minute)
  *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
  *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
@@ -843,6 +843,82 @@ if (mode === 'weather') {
   await page.waitForTimeout(3000);
   const off = await without('drops');
   check('without clouds there is no weather', off.name === '' && off.fog === 0 && off.differ < 0.0005, `${off.name || 'none'}, ${(100 * off.differ).toFixed(3)} %`);
+}
+if (mode === 'water') {
+  await page.evaluate(() => (window.__earth!.engine.clock.paused = true));
+  const see = (lat: number, lon: number, range: number, tilt: number, heading: number, local: number) => goTo(page, { seed: 'meridian', lat, lon, range, tilt, heading, local }, 60_000);
+  /** Share of the picture that changes when shores or reflections are left out, when every tile is drawn
+   *  with the full shader, or as time goes by. */
+  const change = (what: 'shore' | 'mirror' | 'full' | number, rows: readonly [number, number] = [0, 1]) => page.evaluate(([what, rows]) => {
+    const e = window.__earth!.engine as any;
+    const g = e.globals;
+    const { sea, terrain } = e.world;
+    const gl = e.renderer.getContext() as WebGL2RenderingContext;
+    const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+    const from = Math.floor(H * rows[0]);
+    const count = Math.floor(H * rows[1]) - from;
+    e.renderer.setAnimationLoop(null);
+    const time = g.uTime.value;
+    const shot = (later = 0) => {
+      // The last picture is mirrored in this one, so one frame is not enough.
+      for (let i = 0; i < 3; i++) {
+        g.uTime.value = time + later;
+        e.step(1e-5);
+      }
+      const px = new Uint8Array(W * count * 4);
+      gl.readPixels(0, from, W, count, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const whole = shot();
+    const update = sea.update.bind(sea);
+    const { steps } = e.mirror;
+    if (what === 'mirror') e.mirror.steps = 0;
+    if (what === 'shore') sea.update = (...a: unknown[]) => { update(...a); g.uShoreOn.value.set(0, 0); };
+    const { far, dry, wet } = terrain.materials;
+    const kinds = new Set(terrain.group.children.filter((m: any) => m.visible).map((m: any) => (m.material === far ? 'far' : m.material === dry ? 'dry' : 'wet')));
+    if (what === 'full') terrain.materials.far = terrain.materials.dry = wet;
+    const other = shot(typeof what === 'number' ? what : 0);
+    Object.assign(terrain.materials, { far, dry });
+    e.mirror.steps = steps;
+    sea.update = update;
+    e.renderer.setAnimationLoop((t: number) => e.tick(t));
+    let differ = 0;
+    let white = 0;
+    for (let i = 0; i < whole.length; i += 4) {
+      const [r, g, b] = [whole[i], whole[i + 1], whole[i + 2]];
+      const d = r + g + b - other[i] - other[i + 1] - other[i + 2];
+      differ += +(Math.abs(d) > 24);
+      // Foam is white itself, unlike water that merely reflects something brighter.
+      white += +(d > 60 && Math.min(r, g, b) > 150);
+    }
+    return { differ: differ / (W * count), white: white / (W * count), kinds: [...kinds].sort().join(' and ') };
+  }, [what, rows] as const);
+  const percent = (v: number) => `${(100 * v).toFixed(1)} %`;
+
+  await see(1.635, 175.1384, 220, 60, 97, 10);
+  const surf = await change('shore');
+  check('waves break along an open beach', surf.white > 0.003, `white water on ${percent(surf.white)} of the picture`);
+  const later = await change(3);
+  check('and run on', later.differ > 0.01, percent(later.differ));
+  await see(-38.26, -98.6384, 40, 88, 200, 13);
+  const calm = await change('shore', [0, 0.45]);
+  check('but not on a sheltered river', calm.white < 0.001, percent(calm.white));
+  const forest = await change('mirror', [0, 0.45]);
+  check('which mirrors the forest beside it', forest.differ > 0.4, percent(forest.differ));
+  const above = await change('mirror', [0.55, 1]);
+  check('and leaves the forest itself alone', above.differ < 0.01, percent(above.differ));
+  await see(6.627, 131.975, 60_000, 0, 0, 10);
+  const high = await change('mirror');
+  // Clouds go on building up from frame to frame, which changes a few pixels by itself.
+  const still = await change(0);
+  check('nothing is mirrored from high up', high.differ < 0.001 + 2 * still.differ && still.differ < 0.01, `${(100 * high.differ).toFixed(2)} %, and ${(100 * still.differ).toFixed(2)} % by itself`);
+
+  // Tiles leave out what they do not need. Nobody may see which.
+  for (const [name, lat, lon, range, tilt, local] of [['a beach', 1.635, 175.1384, 220, 60, 10], ['a river', 1.4, 78, 4000, 72, 10], ['a coast from 70 km', -2.5527, 59.1779, 70_000, 40, 10], ['the planet', 0, 150, 1.75e7, 0, 10]] as const) {
+    await see(lat, lon, range, tilt, 0, local);
+    const same = await change('full');
+    check(`${name} looks the same with the full shader everywhere`, same.differ < 0.0005 && same.kinds !== 'wet', `${same.kinds} tiles, ${(100 * same.differ).toFixed(3)} %`);
+  }
 }
 if (mode === 'soak') {
   // Discovery on fast-forward: simulated time runs ahead of the clock on the wall.

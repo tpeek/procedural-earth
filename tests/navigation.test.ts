@@ -149,7 +149,7 @@ describe('flights', () => {
 describe('level of detail', () => {
   const view = (s: CameraState): ViewPoint => ({ eye: computePose(s, R).eye, planes: [], splitFactor: 4.5 });
   const ready = (n: TileNode) => {
-    n.accept({ key: n.key, center: n.center, boundRadius: n.boundRadius, minHeight: 0, maxHeight: 0, heights: new Float32Array(4) } as never);
+    n.accept({ key: n.key, center: n.center, boundRadius: n.boundRadius, minHeight: 0, maxHeight: 0, dry: true, heights: new Float32Array(4) } as never);
   };
   const settle = (v: ViewPoint) => {
     const roots = [0, 1, 2, 3, 4, 5].map((face) => new TileNode({ face, level: 0, ix: 0, iy: 0 }, null, R));

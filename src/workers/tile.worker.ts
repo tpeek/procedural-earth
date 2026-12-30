@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { mapFog } from '../world/fogMap';
 import { makeKernel } from '../world/kernel';
+import { mapShore } from '../world/shoreMap';
 import { biomeName, LAPSE } from '../world/surface';
 import { Terrain } from '../world/terrain';
 import { buildTile } from '../world/tileBuilder';
@@ -28,6 +29,9 @@ self.onmessage = (e: MessageEvent<TileRequest>) => {
   } else if (msg.type === 'fog') {
     const result = mapFog(terrain, msg.dir);
     self.postMessage({ type: 'fog', id: msg.id, result } satisfies TileResponse, [result.data.buffer]);
+  } else if (msg.type === 'shore') {
+    const result = mapShore(terrain, msg.dir, msg.reach);
+    self.postMessage({ type: 'shore', id: msg.id, result } satisfies TileResponse, [result.data.buffer]);
   } else {
     const s = terrain.evaluate(msg.dir[0], msg.dir[1], msg.dir[2], msg.spacing);
     const res: TileResponse = {
