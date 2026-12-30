@@ -2,9 +2,12 @@
  *  the trees themselves. treeShadows.ts draws the maps. */
 import { DRIFT, LIFT, SQUARES, USABLE } from './treeFrames';
 
-/** How far towards the sun from its middle a tree starts to throw its shadow, as a share of its
- *  height: about where the crown's sunny side is. */
-export const AHEAD = 0.35;
+/** How far towards the sun from its middle a plant of height h starts to throw its shadow, in metres.
+ *  With trees this is about where the crown's sunny side is. A shadow takes half a metre to set in,
+ *  so low plants start theirs earlier, or the ground at their foot would stay lit. */
+export const AHEAD_GLSL = /* glsl */ `
+float aheadOf(float h) { return max(0.35 * h, 0.45); }
+`;
 
 /** Strength of the shadow of a tree at a share d of the distance where trees end. The last ones look
  *  like the ground, so that the wood has no edge; dark shadows would give them away. */
@@ -17,7 +20,7 @@ export const LEAF_LIGHT_GLSL = /* glsl */ `
 const vec3 LEAF_LIGHT = vec3(0.05, 0.07, 0.022);
 `;
 
-export const TREE_SHADOW_GLSL = LEAF_LIGHT_GLSL + FADING_GLSL + /* glsl */ `
+export const TREE_SHADOW_GLSL = LEAF_LIGHT_GLSL + FADING_GLSL + AHEAD_GLSL + /* glsl */ `
 uniform highp sampler2DArray uTreeShade;
 uniform int uTreeMaps;
 /** 1 / size in metres of the finest texel. */
@@ -66,7 +69,7 @@ vec2 treeShare(vec3 rel, float px, float soft) {
  *  shadow of its own crown too.
  *  @param spread looks at four places around this one, against flicker while the sun moves */
 float treeShareOn(vec3 at, vec3 middle, float height, bool trunk, float px, bool spread) {
-  float ahead = trunk ? ${(AHEAD + 0.15).toFixed(2)} * height : dot(middle - at, uSunDir) + ${(AHEAD + 0.1).toFixed(2)} * height;
+  float ahead = aheadOf(height) + (trunk ? 0.15 * height : dot(middle - at, uSunDir) + 0.1 * height);
   // Where a tree borders on one before it, the map jumps from one to the other within a texel. A
   // sharp limit there would switch the shade on and off whenever the sun moves a little.
   at += uSunDir * ahead;

@@ -21,7 +21,7 @@ export function blank(key: TileKey): TileData {
   return {
     key, center, boundRadius: Math.max(length(sub(at(0, 0), center)), length(sub(at(1, 0), center))), minHeight: 0, maxHeight: 0,
     heights: new Float32Array(9), position: new Float32Array(51), morph: new Float32Array(51), index: new Uint16Array(72),
-    color: new Uint8Array(100), trees: null, data: new Uint16Array(100),
+    color: new Uint8Array(100), trees: null, undergrowth: null, data: new Uint16Array(100),
   };
 }
 

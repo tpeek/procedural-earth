@@ -68,9 +68,11 @@ Small: where a river bends, a dead straight cut can run across the side of its v
 
 ## P1: Phase 3 and 4, realism near the ground
 
-4. **Shrubs, grass and rocks.** Trees and their shadows are done (December 2026). Undergrowth and
-   boulders could follow the same way: placed by `trees.ts`, on finer tiles. Also two or three shapes
-   per kind of tree, and wind. *Done when* open ground looks right from 2 m up at 60 fps.
+4. **Ground cover, the rest.** Grass, stones, shrubs, ferns, rocks, wind and two shapes per plant are
+   done (December 2026). Left: confirm 60 fps from 2 m up on mains power, where the last goal of this
+   item was never measured (in Low Power Mode neither the old nor the new version reaches it); reeds along
+   water, flowers, fallen trunks in forests. *Start:* `src/world/undergrowth.ts` and
+   `src/render/cover/undergrowthModels.ts`.
 5. **Volumetric clouds** near and inside the cloud layer, driven by the existing weather map so
    that the view from orbit still matches. *Start:* `src/render/clouds.ts`.
 6. **River character.** Valley sides and river levels are done (December 2026). Left: bends on long

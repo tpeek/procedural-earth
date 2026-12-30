@@ -7,6 +7,7 @@ import { splitOctave } from './octaves';
 import type { Terrain } from './terrain';
 import { GRID_WIDTH, mipSize } from './texels';
 import { plantTrees, TREE_LEVEL, type Trees } from './trees';
+import { plantUndergrowth, UNDERGROWTH_LEVEL } from './undergrowth';
 
 export interface TileKey {
   face: number;
@@ -43,6 +44,8 @@ export interface TileData {
   data: Uint16Array;
   /** The trees on it, for tiles of the level that carries them. */
   trees: Trees | null;
+  /** Shrubs, ferns and rocks, for the finest tiles. */
+  undergrowth: Trees | null;
 }
 
 /** Edge length of a tile measured along the ground, metres. */
@@ -281,9 +284,11 @@ export function buildTile(terrain: Terrain, key: TileKey, opt: TileOptions): Til
 
   const split = new Uint8Array(Q * Q);
   chooseDiagonals(heights, V, 1, split);
+  const undergrowth = level === UNDERGROWTH_LEVEL
+    ? plantUndergrowth(grid, { quads: Q, position, split }, key, T, subSeed(terrain.atlas.config.seed, 'undergrowth')) : null;
   return {
     index: buildTileIndex(Q, split), key, center, boundRadius: Math.sqrt(bound), minHeight: minH, maxHeight: maxH,
-    position, morph, heights, color, data, trees,
+    position, morph, heights, color, data, trees, undergrowth,
   };
 }
 

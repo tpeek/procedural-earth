@@ -20,8 +20,9 @@ export const MAX_TREES = ROWS * ROWS;
 export const KIND = { broadleaf: 0, conifer: 1, rainforest: 2, acacia: 3, palm: 4 } as const;
 export type Kind = (typeof KIND)[keyof typeof KIND];
 export const KINDS = 5;
-/** Directions a tree can face; the look of a tree packs this with its kind. */
-export const TURNS = 32;
+/** Ways in which trees of a kind differ, by shape and by the direction they face; the look of a tree
+ *  packs this with its kind. */
+export const VARIANTS = 32;
 
 /** Shortest and tallest, in metres. */
 const HEIGHT: readonly (readonly [number, number])[] = [[11, 21], [10, 24], [19, 36], [5, 9.5], [8, 14]];
@@ -31,7 +32,7 @@ const LEAVES: readonly (readonly [number, number, number])[] = [[70, 92, 42], [4
 export interface Trees {
   /** Foot of each tree relative to the tile's centre, and its height, in metres. */
   place: Float32Array;
-  /** Tint in 8-bit sRGB, then kind × TURNS + turn. */
+  /** Tint in 8-bit sRGB, then kind × VARIANTS + variant. */
   look: Uint8Array;
 }
 
@@ -110,7 +111,7 @@ export function plantTrees(grid: Grid, key: TileKey, texels: number, center: Vec
     place[p + 2] = blend(Z) * r - center[2];
     place[p + 3] = height;
     for (let c = 0; c < 3; c++) look[p + c] = Math.round(LEAVES[kind][c] + (color[texel + c] - LEAVES[kind][c]) * cover * 0.75);
-    look[p + 3] = kind * TURNS + (bits >>> 27);
+    look[p + 3] = kind * VARIANTS + (bits >>> 27);
     count++;
   }
   return count ? { place: place.slice(0, count * 4), look: look.slice(0, count * 4) } : null;

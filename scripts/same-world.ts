@@ -5,6 +5,7 @@
  *  browsers round differently. */
 import { dirToFace } from '../src/core/cubeSphere';
 import { TREE_LEVEL } from '../src/world/trees';
+import { UNDERGROWTH_LEVEL } from '../src/world/undergrowth';
 import { BASE, openBrowser } from './browser';
 
 const seeds = process.argv.length > 2 ? process.argv.slice(2) : ['meridian', 'second world', 'zephyr', '42'];
@@ -36,8 +37,9 @@ const TILES = `(async () => {
     const n = 2 ** level;
     pool.requestTile({ face: level % 6, level, ix: Math.floor(0.37 * n), iy: Math.floor(0.58 * n) }, { texels: 128, quads: 32 }, (t) => {
       let h = 2166136261;
-      for (const v of [t.position, t.morph, t.heights, t.index, t.color, t.data]) {
-        const bytes = new Uint8Array(v.buffer);
+      const plants = t.undergrowth ? [t.undergrowth.place, t.undergrowth.look] : [];
+      for (const v of [t.position, t.morph, t.heights, t.index, t.color, t.data, ...plants]) {
+        const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
         for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619);
       }
       done(h >>> 0);
@@ -45,26 +47,27 @@ const TILES = `(async () => {
   }));
   return (await Promise.all(jobs)).join(' ');
 })()`;
-/** The tile that carries the trees at each of those places. */
-const WOODED = PLACES.map((d) => {
+/** The tiles that carry the trees and the undergrowth at each of those places. */
+const WOODED = PLACES.map((d) => [TREE_LEVEL, UNDERGROWTH_LEVEL].map((level) => {
   const f = dirToFace(d[0], d[1], d[2], { face: 0, s: 0, t: 0 });
-  const n = 2 ** TREE_LEVEL;
-  return { face: f.face, level: TREE_LEVEL, ix: Math.floor((f.s * 0.5 + 0.5) * n), iy: Math.floor((f.t * 0.5 + 0.5) * n) };
-});
-/** Trees and their hash, for the first four places that lie in a forest. */
+  const n = 2 ** level;
+  return { face: f.face, level, ix: Math.floor((f.s * 0.5 + 0.5) * n), iy: Math.floor((f.t * 0.5 + 0.5) * n) };
+}));
+/** Trees and undergrowth with their hashes, for the first four places that lie in a forest. */
 const TREES = `(async () => {
   const { pool } = window.__earth.engine.world;
   const places = ${JSON.stringify(PLACES)}, keys = ${JSON.stringify(WOODED)};
   const biomes = await Promise.all(places.map((d) => pool.probe(d, 5)));
-  const woods = keys.filter((_, i) => /forest/i.test(String(biomes[i].biome))).slice(0, 4);
+  const woods = keys.filter((_, i) => /forest/i.test(String(biomes[i].biome))).slice(0, 4).flat();
   const jobs = woods.map((key) => new Promise((done) => pool.requestTile(key, { texels: 128, quads: 32 }, (t) => {
-    if (!t.trees) return done([0, 0]);
+    const plants = t.trees ?? t.undergrowth;
+    if (!plants) return done([0, 0]);
     let h = 2166136261;
-    for (const v of [t.trees.place, t.trees.look]) {
+    for (const v of [plants.place, plants.look]) {
       const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
       for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619);
     }
-    done([t.trees.look.length / 4, h >>> 0]);
+    done([plants.look.length / 4, h >>> 0]);
   })));
   return Promise.all(jobs);
 })()`;
@@ -82,7 +85,7 @@ const prints = await Promise.all(engines.map(async (name) => {
   const open = async (seed: string, query = '') => {
     const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
     await page.goto(`${BASE}?inspect${query}#seed=${encodeURIComponent(seed)}`);
-    await page.waitForFunction('window.__earth && window.__earth.engine.world', null, { timeout: 60_000 });
+    await page.waitForFunction('window.__earth && window.__earth.engine.world && window.__earth.engine.world.pool.size > 0', null, { timeout: 60_000 });
     return page;
   };
   const out: Print[] = [];
@@ -118,12 +121,12 @@ seeds.forEach((seed, s) => {
       ...(same(a.pois, b.pois) ? [] : ['destinations']),
       ...(same(a.ground, b.ground) ? [] : ['ground']),
       ...(prints[0].tiles[s] === prints[e].tiles[s] ? [] : ['tiles']),
-      ...(same(prints[0].trees[s], prints[e].trees[s]) ? [] : ['trees']),
+      ...(same(prints[0].trees[s], prints[e].trees[s]) ? [] : ['plants']),
     ];
     const planted = prints[e].trees[s].reduce((sum, [n]) => sum + n, 0);
-    if (!planted) apart.push('trees missing');
+    if (!planted) apart.push('plants missing');
     if (apart.length) failures++;
-    console.log(`${apart.length ? 'FAIL' : 'pass'}  "${seed}" is the same in ${engines[e]} as in chrome  (${apart.length ? `these differ: ${apart.join(', ')}` : `${a.pois.length} destinations, ${a.ground.length} places, 9 tiles, ${planted} trees, every bit`})`);
+    console.log(`${apart.length ? 'FAIL' : 'pass'}  "${seed}" is the same in ${engines[e]} as in chrome  (${apart.length ? `these differ: ${apart.join(', ')}` : `${a.pois.length} destinations, ${a.ground.length} places, 9 tiles, ${planted} plants, every bit`})`);
   }
 });
 process.exit(failures ? 1 : 0);

@@ -2,13 +2,14 @@
 import * as THREE from 'three';
 import { dirToFace, FACES, type FaceCoord } from '../core/cubeSphere';
 import { length, type Vec3 } from '../core/math';
+import type { TileLook } from '../render/cover/groundCover';
 import type { Globals } from '../render/globals';
 import { retire } from '../render/retire';
 import { createTerrainMaterial } from '../render/terrainMaterial';
 import type { TileOptions } from '../world/tileBuilder';
 import type { TileWorkerPool } from '../workers/worldService';
 import { TREE_LEVEL } from '../world/trees';
-import { morphRange, select, TileNode, tileDistance, USE, type ViewPoint } from './quadtree';
+import { MAX_LEVEL, morphRange, select, TileNode, tileDistance, USE, type ViewPoint } from './quadtree';
 import { TileCache } from './tileCache';
 import { SharedTileGeometry, TileSlot } from './tileSlot';
 
@@ -51,6 +52,8 @@ export class TerrainRenderer {
   private drawn: TileNode[] = [];
   /** Tiles that carry the trees of what is drawn. */
   readonly wooded = new Set<TileNode>();
+  /** Tiles of the finest level that are drawn. */
+  readonly finest = new Set<TileNode>();
   splitFactor = 4;
   /** Distance up to which trees stand on such a tile. */
   treeReach: (node: TileNode, splitFactor: number) => number = () => 0;
@@ -110,6 +113,7 @@ export class TerrainRenderer {
 
     for (const n of this.drawn) if (n.slot) n.slot.mesh.visible = false;
     this.wooded.clear();
+    this.finest.clear();
     for (const n of sel.draw) this.show(n, view.eye, dt);
     this.drawn = sel.draw;
     for (const n of this.cache.clear(this.frame)) this.release(n);
@@ -174,6 +178,7 @@ export class TerrainRenderer {
     while (carrier && carrier.key.level > TREE_LEVEL) carrier = carrier.parent;
     const wooded = carrier?.key.level === TREE_LEVEL && carrier.data?.trees ? this.treeReach(carrier, this.splitFactor) : 0;
     if (wooded) this.wooded.add(carrier!);
+    if (node.key.level === MAX_LEVEL) this.finest.add(node);
 
     const u = this.material.tile;
     const [m0, m1] = morphRange(node, this.splitFactor);
@@ -196,13 +201,19 @@ export class TerrainRenderer {
     };
   }
 
-  /** Loaded tiles that carry trees within a distance of the eye, in view or not. */
-  treesNear(eye: Vec3, within: number, out: TileNode[]): void {
+  /** What the shader of a tile knows about its ground, for whatever else grows from it. */
+  readonly look = (node: TileNode): TileLook => ({
+    color: node.slot!.color, data: node.slot!.data, texMap: this.material.tile.uTexMap.value,
+    origin: node.center.map((v) => mod(v, DETAIL_PERIOD)) as Vec3, fine: node.center.map((v) => mod(v, FINE_PERIOD)) as Vec3,
+  });
+
+  /** Loaded tiles of a level within a distance of the eye, in view or not. */
+  carriersNear(eye: Vec3, within: number, level: number, out: TileNode[]): void {
     out.length = 0;
     const visit = (n: TileNode): void => {
       if (!n.slot || tileDistance(n, eye) > within) return;
-      if (n.key.level < TREE_LEVEL) n.children?.forEach(visit);
-      else if (n.data?.trees) out.push(n);
+      if (n.key.level < level) n.children?.forEach(visit);
+      else out.push(n);
     };
     this.roots.forEach(visit);
   }

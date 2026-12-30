@@ -3,21 +3,27 @@
 import * as THREE from 'three';
 import { Rng } from '../../core/rng';
 
-/** Which quarter of the texture shows what. */
-export const TWIG = { leaves: 0, needles: 1, small: 2, frond: 3 } as const;
+/** Which cell of the texture shows what. */
+export const TWIG = { leaves: 0, needles: 1, sprig: 2, small: 3, frond: 4, heather: 5 } as const;
+/** Cells side by side, and above each other. */
+export const TWIG_COLUMNS = 3;
+export const TWIG_ROWS = 2;
 
 const CELL = 256;
-const SIZE = CELL * 2;
+const WIDTH = CELL * TWIG_COLUMNS;
+const HEIGHT = CELL * TWIG_ROWS;
+/** Left lower corner of a cell, counted in cells. */
+export const twigCell = (cell: number): [number, number] => [cell % TWIG_COLUMNS, Math.floor(cell / TWIG_COLUMNS)];
 
 export function drawTwigs(): Uint8Array {
-  const out = new Uint8Array(SIZE * SIZE * 4);
+  const out = new Uint8Array(WIDTH * HEIGHT * 4);
   // Whatever is transparent takes the average, so that blurred edges do not darken.
   for (let i = 0; i < out.length; i += 4) out.set([176, 110, 0, 0], i);
   const rng = new Rng(5);
 
   /** A leaf from (x, y), in units of the cell, `wide` across at its middle. */
   const leaf = (cell: number, x: number, y: number, angle: number, long: number, wide: number, light: number, yellow: number) => {
-    const [ox, oy] = [(cell & 1) * CELL, (cell >> 1) * CELL];
+    const [ox, oy] = twigCell(cell).map((v) => v * CELL);
     const [c, s] = [Math.cos(angle), Math.sin(angle)];
     const from = (v: number, d: number) => Math.max(2, Math.floor((v + Math.min(0, d * long) - wide / 2) * CELL));
     const to = (v: number, d: number) => Math.min(CELL - 3, Math.ceil((v + Math.max(0, d * long) + wide / 2) * CELL));
@@ -32,7 +38,7 @@ export function drawTwigs(): Uint8Array {
         const half = 1.3 * wide * Math.sqrt(a) * (1 - a);
         const inside = Math.min(1, (half - Math.abs(b)) * CELL + 0.5);
         if (inside <= 0) continue;
-        const o = ((oy + j) * SIZE + ox + i) * 4;
+        const o = ((oy + j) * WIDTH + ox + i) * 4;
         // One side of the rib catches more light than the other.
         const l = light * (b > 0 ? 1.06 : 0.9) * (0.86 + 0.2 * a);
         out[o] = Math.round(out[o] + (Math.min(255, 255 * l) - out[o]) * inside);
@@ -56,6 +62,29 @@ export function drawTwigs(): Uint8Array {
   };
   tuft(TWIG.leaves, 330, 0.088, 0.046);
   tuft(TWIG.small, 330, 0.07, 0.034);
+
+  // A desert shrub's sprig: bare twigs that fork from one end, with thin leaves far apart.
+  for (let k = 0; k < 9; k++) {
+    const angle = -0.62 + (1.24 * k) / 8 + rng.range(-0.05, 0.05);
+    const long = 0.92 * (1 - 0.35 * Math.abs(angle) ** 1.5) * rng.range(0.82, 1);
+    leaf(TWIG.sprig, 0.02, 0.5, angle, long, 0.013, 0.42, 0.9);
+    for (let q = 0.28; q < 1; q += 0.075) {
+      const [px, py] = [0.02 + Math.cos(angle) * long * q, 0.5 + Math.sin(angle) * long * q];
+      for (const side of [-1, 1]) leaf(TWIG.sprig, px, py, angle + side * rng.range(0.5, 0.95), rng.range(0.075, 0.11), 0.026, 0.55 + 0.3 * q + rng.range(-0.1, 0.1), rng.range(0.3, 0.8));
+    }
+  }
+
+  // Heather: upright stems side by side, scaly with tiny leaves up to their tips.
+  for (let k = 0; k < 17; k++) {
+    const y = 0.13 + (0.74 * k) / 16;
+    const long = rng.range(0.6, 0.93) * (1 - 0.9 * Math.abs(y - 0.5) ** 1.6);
+    const angle = (y - 0.5) * 0.7 + rng.range(-0.07, 0.07);
+    const foot = 0.5 + (y - 0.5) * 0.45;
+    for (let q = 0.05; q < 1; q += 0.02 / long) {
+      const [px, py] = [0.02 + Math.cos(angle) * long * q, foot + Math.sin(angle) * long * q];
+      for (const side of [-1, 1]) leaf(TWIG.heather, px, py, angle + side * rng.range(0.4, 0.8), 0.042 * (1.1 - 0.5 * q), 0.017, 0.4 + 0.45 * q + rng.range(-0.1, 0.1), rng.range(0.1, 0.8));
+    }
+  }
 
   // A bough: twigs leave the stem at an angle, shorter toward the tip, all of them in needles.
   for (let k = 0; k < 15; k++) {
@@ -83,7 +112,7 @@ export function drawTwigs(): Uint8Array {
 }
 
 export function createTwigTexture(): THREE.DataTexture {
-  const t = new THREE.DataTexture(drawTwigs(), SIZE, SIZE, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const t = new THREE.DataTexture(drawTwigs(), WIDTH, HEIGHT, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.magFilter = THREE.LinearFilter;
   t.generateMipmaps = true;

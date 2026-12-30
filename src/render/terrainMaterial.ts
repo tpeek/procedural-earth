@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { ATMOSPHERE_GLSL } from './atmosphere';
 import { CLOUD_GLSL } from './clouds';
+import { KEPT_GLSL } from './cover/plots';
 import type { Globals } from './globals';
 import { DAYLIGHT_GLSL } from './light';
 import { NOISE_CELLS, NOISE_SIZE } from './noiseTexture';
@@ -49,7 +50,7 @@ precision highp sampler3D;
 uniform sampler3D uNoise;
 uniform float uPixelAngle;
 uniform float uTime;
-${CLOUD_GLSL}${DAYLIGHT_GLSL}${SHADOW_GLSL}${TREE_SHADOW_GLSL}
+${CLOUD_GLSL}${DAYLIGHT_GLSL}${SHADOW_GLSL}${TREE_SHADOW_GLSL}${KEPT_GLSL}
 uniform sampler2D uColor, uData, uColorP, uDataP;
 uniform vec2 uQuadrant;
 uniform vec2 uTexMap;
@@ -127,7 +128,9 @@ void main() {
   float px = max(dist * uPixelAngle, 1e-3);
 
   // Procedural detail continues below the tile's own texel size.
-  detailPx = px / sqrt(max(cosV, 0.06));
+  // A patch seen at a low angle is long but narrow. Blurred for its length it would look out of
+  // focus, blurred for its width it would flicker; this lies between the two.
+  detailPx = px / pow(max(cosV, 0.04), 0.3);
   float family = col.a;
   float k0 = log2(max(px * 4.0, 0.014));
   float ki = floor(k0);
@@ -202,10 +205,23 @@ void main() {
     // Close up, plants vary between green and straw, and soil between dry and damp.
     float near = (1.0 - smoothstep(0.04, 0.35, px));
     if (near > 0.0) {
-      float tuft = detail(0.25).x + 0.7 * detail(1.0).x + 0.5 * detail(4.0).x;
       float alive = (1.0 - smoothstep(0.3, 0.55, family));
-      albedo *= mix(vec3(1.0), mix(vec3(1.0 + 0.3 * tuft), vec3(1.0 + 0.5 * tuft, 1.0 + 0.36 * tuft, 1.0 + 0.36 * tuft), alive), near);
+      float tuft = detail(0.25).x + mix(0.35, 0.7, alive) * detail(1.0).x + mix(0.2, 0.5, alive) * detail(4.0).x;
+      albedo *= mix(vec3(1.0), mix(vec3(1.0 + 0.2 * tuft), vec3(1.0 + 0.5 * tuft, 1.0 + 0.36 * tuft, 1.0 + 0.36 * tuft), alive), near);
     }
+    // Grit on bare soil, litter below plants.
+    float grit = mix(0.5, 1.0, smoothstep(0.28, 0.44, family)) * (1.0 - smoothstep(0.86, 0.94, family)) * (1.0 - smoothstep(0.004, 0.014, px));
+    if (grit > 0.0) {
+      vec4 coarse = detail(0.07);
+      // Too fine to be seen from farther away.
+      vec4 fine = px < 0.007 ? detail(0.022) * (1.0 - smoothstep(0.004, 0.007, px)) : vec4(0.0);
+      albedo *= 1.0 + grit * (0.34 * coarse.x + 0.42 * fine.x);
+      vec3 tilt = 0.3 * coarse.yzw + 0.35 * fine.yzw;
+      n = normalize(n - grit * (tilt - up * dot(tilt, up)));
+      nl = dot(n, uSunDir);
+    }
+    // The foot of the grass lies in the shade of its blades.
+    if (dist < uCover) albedo *= 1.0 - 0.5 * grassy(family) * smoothstep(0.0, 0.25, kept(dist));
     // Rough ground is brighter than Lambert at low sun, darker looking into it.
     float diffuse = max(0.0, nl);
     diffuse = mix(diffuse, sqrt(diffuse) * max(0.0, muS), 0.12);

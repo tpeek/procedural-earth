@@ -46,6 +46,16 @@ export interface Globals {
   uTreeZ: THREE.IUniform<THREE.Vector4[]>;
   uTreeInfo: THREE.IUniform<THREE.Vector3[]>;
   uTreeFoot: THREE.IUniform<THREE.Vector3[]>;
+  /** Distance at which grass ends, metres; 0 without any. See `cover/`. */
+  uCover: THREE.IUniform<number>;
+  /** The breeze; see `wind.ts`. */
+  uWind: THREE.IUniform<THREE.Vector3>;
+  uGust: THREE.IUniform<THREE.Vector3>;
+  /** Daylight around the camera; see `lightProbe.ts`. */
+  uProbeSun: THREE.IUniform<THREE.Texture | null>;
+  uProbeSky: THREE.IUniform<THREE.Texture | null>;
+  uProbeX: THREE.IUniform<THREE.Vector3>;
+  uProbeY: THREE.IUniform<THREE.Vector3>;
 }
 
 export function createGlobals(radius: number): Globals {
@@ -84,5 +94,12 @@ export function createGlobals(radius: number): Globals {
     uTreeZ: perMap(SQUARES),
     uTreeInfo: { value: Array.from({ length: SQUARES }, () => new THREE.Vector3()) },
     uTreeFoot: { value: Array.from({ length: SQUARES }, () => new THREE.Vector3()) },
+    uCover: { value: 0 },
+    uWind: { value: new THREE.Vector3(1, 0, 0) },
+    uGust: { value: new THREE.Vector3() },
+    uProbeSun: { value: null },
+    uProbeSky: { value: null },
+    uProbeX: { value: new THREE.Vector3() },
+    uProbeY: { value: new THREE.Vector3() },
   };
 }

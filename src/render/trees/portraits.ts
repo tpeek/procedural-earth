@@ -1,16 +1,14 @@
-/** Pictures of every kind of tree from all around and from above. Beyond a stone's throw they
+/** Pictures of every shape of plant from all around and from above. Beyond a stone's throw they
  *  stand in for the models: a wood of thousands costs two triangles a tree, and still looks
  *  right from the air, where a single flat picture would lie down. */
 import * as THREE from 'three';
-import { KINDS } from '../../world/trees';
 import { retire } from '../retire';
-import { REACH } from './treeModels';
+import { type PlantKinds, SHAPES } from './plantKinds';
 
 /** Views around the tree, and the heights they are taken from, in degrees above level. */
 export const SIDES = 8;
 export const PITCH = 28;
 export const TIERS = 4;
-const ROWS = KINDS * TIERS;
 
 const VERTEX = /* glsl */ `
 in float aOpen;
@@ -50,13 +48,16 @@ void main() {
   outNormal = vec4(0.5, 0.85, 0.5, 1.0);
 }`;
 
-export function takePortraits(renderer: THREE.WebGLRenderer, models: THREE.BufferGeometry[], twigs: THREE.Texture, cell: number): THREE.WebGLRenderTarget {
-  const target = new THREE.WebGLRenderTarget(SIDES * cell, ROWS * cell, {
+/** Shapes of a kind stand side by side, its tiers and the next kinds above each other. */
+export function takePortraits(renderer: THREE.WebGLRenderer, plants: PlantKinds, models: THREE.BufferGeometry[], twigs: THREE.Texture, cell: number): THREE.WebGLRenderTarget {
+  const columns = SIDES * SHAPES;
+  const rows = plants.kinds * TIERS;
+  const target = new THREE.WebGLRenderTarget(columns * cell, rows * cell, {
     count: 2, samples: 4, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
   });
   // One picture of a whole wall of trees, each turned to show the side that belongs there.
   const scene = new THREE.Scene();
-  const camera = new THREE.OrthographicCamera(0, SIDES, ROWS, 0, 0, 4);
+  const camera = new THREE.OrthographicCamera(0, columns, rows, 0, 0, 4);
   camera.position.z = 2;
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, vertexShader: VERTEX, fragmentShader: FRAGMENT, uniforms: { uTwigs: { value: twigs } }, side: THREE.DoubleSide,
@@ -69,7 +70,9 @@ export function takePortraits(renderer: THREE.WebGLRenderer, models: THREE.Buffe
   back.frustumCulled = false;
   scene.add(back);
   const toCenter = new THREE.Matrix4().makeTranslation(0, -0.5, 0);
-  for (let kind = 0; kind < KINDS; kind++) {
+  models.forEach((model, m) => {
+    const kind = Math.floor(m / SHAPES);
+    const shape = m % SHAPES;
     for (let tier = 0; tier < TIERS; tier++) {
       for (let side = 0; side < SIDES; side++) {
         const a = (side / SIDES) * 2 * Math.PI;
@@ -78,18 +81,18 @@ export function takePortraits(renderer: THREE.WebGLRenderer, models: THREE.Buffe
         const to = new THREE.Vector3(Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a));
         const right = new THREE.Vector3(Math.sin(a), 0, -Math.cos(a));
         const up = new THREE.Vector3().crossVectors(to, right);
-        const mesh = new THREE.Mesh(models[kind], material);
+        const mesh = new THREE.Mesh(model, material);
         mesh.matrixAutoUpdate = false;
         mesh.frustumCulled = false;
-        const s = 0.5 / REACH[kind];
+        const s = 0.5 / plants.reach[kind];
         mesh.matrix.set(right.x, right.y, right.z, 0, up.x, up.y, up.z, 0, to.x, to.y, to.z, 0, 0, 0, 0, 1)
           .multiply(toCenter)
           .premultiply(new THREE.Matrix4().makeScale(s, s, s))
-          .premultiply(new THREE.Matrix4().makeTranslation(side + 0.5, kind * TIERS + tier + 0.5, 0));
+          .premultiply(new THREE.Matrix4().makeTranslation(shape * SIDES + side + 0.5, kind * TIERS + tier + 0.5, 0));
         scene.add(mesh);
       }
     }
-  }
+  });
   const before = renderer.getRenderTarget();
   renderer.setRenderTarget(target);
   renderer.render(scene, camera);

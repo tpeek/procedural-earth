@@ -1,14 +1,15 @@
 /** Shaders for trees: models close by, portraits beyond. Both are lit by the same function and
  *  hand over to each other pixel by pixel, so the change is hard to see. */
 import * as THREE from 'three';
-import { KINDS, TURNS } from '../../world/trees';
+import { VARIANTS } from '../../world/trees';
 import { ATMOSPHERE_GLSL } from '../atmosphere';
 import { CLOUD_GLSL } from '../clouds';
 import type { Globals } from '../globals';
 import { DAYLIGHT_GLSL } from '../light';
 import { SHADOW_GLSL } from '../shadows';
+import { WIND_GLSL } from '../wind';
+import { FACINGS, type PlantKinds, SHAPES } from './plantKinds';
 import { PITCH, SIDES, TIERS } from './portraits';
-import { REACH } from './treeModels';
 import { LEAF_LIGHT_GLSL, TREE_SHADOW_GLSL } from './treeShade';
 
 /** Trees shrink over the last twelfth of those shown. This much more makes up for it, so that close
@@ -30,14 +31,16 @@ export function share(distance: number, far: number): number {
 }
 
 /** What the pictures of trees and their shadows have in common. */
-export const TREE_GLSL = /* glsl */ `
-/** Foot of the tree and its height; tint, then kind and turn. */
+export const treeGlsl = (plants: PlantKinds) => /* glsl */ `
+/** Foot of the tree and its height; tint, then kind and variant. */
 in vec4 aPlace;
 in vec4 aLook;
-const float REACH[${KINDS}] = float[](${REACH.map((r) => r.toFixed(3)).join(', ')});
+const float REACH[${plants.kinds}] = float[](${plants.reach.map((r) => r.toFixed(3)).join(', ')});
 const float PITCH = ${((PITCH * Math.PI) / 180).toFixed(5)};
-float kindOf() { return floor(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001); }
-float turnOf() { return fract(aLook.a * 255.0 / ${TURNS.toFixed(1)} + 0.001) * 6.2831853; }
+float kindOf() { return floor(aLook.a * 255.0 / ${VARIANTS.toFixed(1)} + 0.001); }
+float shapeOf() { return floor(fract(aLook.a * 255.0 / ${VARIANTS.toFixed(1)} + 0.001) * ${SHAPES.toFixed(1)}); }
+float turnOf() { return fract(aLook.a * 255.0 / ${FACINGS.toFixed(1)} + 0.001) * 6.2831853; }
+float girthOf() { return mix(${plants.girth.map((g) => g.toFixed(2)).join(', ')}, fract(aPlace.w * 13.7)); }
 /** The tree's own axes: east, turned. */
 void axes(vec3 up, float turn, out vec3 X, out vec3 Z) {
   vec3 east = normalize(cross(vec3(0.0, 1.0, 0.0), up));
@@ -64,7 +67,7 @@ vec2 picture(vec3 to, vec3 up, vec3 X, vec3 Z, out vec3 right, out vec3 above, o
   level = dot(level, level) > 1e-6 ? normalize(level) : X;
   right = cross(up, level);
   above = cross(to, right);
-  return (vec2(side, kindOf() * ${TIERS.toFixed(1)} + tier) + 0.5 + position.xy * 0.5) / vec2(${SIDES.toFixed(1)}, ${(KINDS * TIERS).toFixed(1)});
+  return (vec2(side + shapeOf() * ${SIDES.toFixed(1)}, kindOf() * ${TIERS.toFixed(1)} + tier) + 0.5 + position.xy * 0.5) / vec2(${(SIDES * SHAPES).toFixed(1)}, ${(plants.kinds * TIERS).toFixed(1)});
 }
 `;
 
@@ -78,7 +81,7 @@ uniform vec2 uNear;
 #endif
 `;
 
-const VERTEX_SHARED = ATMOSPHERE_GLSL + SHARED + SHADOW_GLSL + TREE_SHADOW_GLSL + TREE_GLSL + /* glsl */ `
+const vertexShared = (plants: PlantKinds) => ATMOSPHERE_GLSL + SHARED + SHADOW_GLSL + TREE_SHADOW_GLSL + WIND_GLSL + treeGlsl(plants) + /* glsl */ `
 flat out vec3 vTint;
 flat out vec3 vSun;
 flat out vec3 vSky;
@@ -87,6 +90,8 @@ flat out vec4 vAir;
 flat out vec3 vClear;
 /** How far the tree has turned into plain ground, 0..1. */
 flat out float vPlain;
+/** 1 for rocks. */
+flat out float vStone;
 /** Share of the sun that other trees leave to the leaves, and to the trunk. */
 out vec2 vLit;
 out vec3 vRel;
@@ -95,6 +100,7 @@ out float vFragDepth;
 #endif
 /** Light and haze change little across a tree, so its corners share them. */
 void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
+  vStone = step(${(plants.stoneFrom - 0.5).toFixed(1)}, kindOf());
   vTint = pow(aLook.rgb, vec3(2.2));
   vUp = up;
   daylight(up, altKm, dot(up, uSunDir), 60.0, vSun, vSky);
@@ -105,6 +111,8 @@ void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
   vAir.a = portrait;
   vPlain = 0.0;
 }
+/** How far the wind pushes the top of a tree, in metres. */
+vec3 swayOf(vec3 foot) { return uWind * ((1.0 - vStone) * ${plants.sway.toFixed(3)} * aPlace.w * (0.25 + 1.5 * gust(foot))); }
 void project(vec3 rel) {
   vRel = rel;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.0);
@@ -133,6 +141,7 @@ flat in vec3 vUp;
 flat in vec4 vAir;
 flat in vec3 vClear;
 flat in float vPlain;
+flat in float vStone;
 in vec2 vLit;
 in vec3 vRel;
 out vec4 outColor;
@@ -155,15 +164,18 @@ void shade(vec3 look, vec3 n) {
   vec3 leaf = vTint * (0.5 + 1.5 * look.r) * mix(vec3(0.88, 1.0, 1.02), vec3(1.2, 1.05, 0.82), yellow);
   leaf = mix(leaf, vec3(dot(leaf, vec3(0.3, 0.6, 0.1))), 0.14);
   vec3 albedo = mix(leaf, vec3(0.17, 0.135, 0.105) * (0.25 + 1.25 * look.r), bark);
+  albedo = mix(albedo, vTint * (0.45 + look.r), vStone);
   float muS = dot(vUp, uSunDir);
   float nl = dot(n, uSunDir);
   float open = look.b;
   // The crown shades itself; leaves let some light through, most of all against the sun.
-  float direct = max(0.0, (nl + 0.22) / 1.22) * mix(0.12, 1.0, open * open);
+  float direct = mix(max(0.0, (nl + 0.22) / 1.22) * mix(0.12, 1.0, open * open), max(0.0, nl) * mix(0.4, 1.0, open), vStone);
   float against = pow(max(0.0, dot(normalize(vRel), uSunDir)), 4.0);
   float through = (1.0 - bark) * open * (0.1 * max(0.0, -nl) + 0.4 * against);
   vec3 sky = (vSky * 1.4 + moonlight()) * (0.4 + 0.6 * (0.5 + 0.5 * dot(n, vUp))) * mix(0.3, 1.0, open);
-  float lit = mix(vLit.x, vLit.y, bark);
+  float lit = mix(vLit.x, vLit.y, bark * (1.0 - vStone));
+  // Sunny ground throws light on the lower side of a rock.
+  sky += vStone * vTint * vSun * mix(0.45, 1.0, lit) * max(0.0, muS) * (0.65 - 0.5 * dot(n, vUp));
   sky += vSun * (1.0 - lit) * LEAF_LIGHT;
   vec3 color = albedo / PI * (vSun * lit * (direct + through) * smoothstep(-0.02, 0.05, muS + 0.03) + sky);
   // The last trees take on the look of the ground's own forest, so that the wood has no edge.
@@ -176,7 +188,7 @@ void shade(vec3 look, vec3 n) {
 }
 `;
 
-const MODEL_VERTEX = VERTEX_SHARED + /* glsl */ `
+const modelVertex = (plants: PlantKinds) => vertexShared(plants) + /* glsl */ `
 in float aOpen;
 in vec3 aInward;
 out vec2 vTwig;
@@ -193,11 +205,19 @@ void main() {
   vOpen = aOpen;
   lightTree(foot, uCamUp, uCamH, handover(length(foot)));
   // Leaves right in front of the lens would only be in the way: they draw in.
+  float girth = girthOf();
+  X *= girth;
+  Z *= girth;
   vec3 at = position + aInward;
   at = foot + (X * at.x + uCamUp * at.y + Z * at.z) * aPlace.w;
-  vLit = vec2(treeShareOn(at, foot + uCamUp * 0.5 * aPlace.w, aPlace.w, uv.x < 0.0, 0.0, false));
+  vLit = vec2(treeShareOn(at, foot + uCamUp * 0.5 * aPlace.w, aPlace.w, uv.x < 0.0 && vStone < 0.5, 0.0, false));
   vec3 reach = -(X * aInward.x + uCamUp * aInward.y + Z * aInward.z) * aPlace.w;
-  project(at + reach * smoothstep(1.2, 5.0, length(at)));
+  vec3 sway = swayOf(foot);
+  // The whole crown leans with the gusts, and every twig trembles on its own.
+  float y = max(0.0, position.y);
+  vec3 blown = sway * y * y;
+  if (uv.x >= 0.0) blown += 0.35 * length(sway) * sin(uTime * 5.0 + dot(position + aInward, vec3(31.0, 47.0, 23.0)) + vec3(0.0, 2.1, 4.2)) * y;
+  project(at + reach * smoothstep(${plants.lens.map((l) => l.toFixed(2)).join(', ')}, length(at)) + blown);
 }`;
 
 const MODEL_FRAGMENT = FRAGMENT_SHARED + /* glsl */ `
@@ -210,7 +230,15 @@ void main() {
   if (dither() < vAir.a * 2.0 - 1.0) discard;
   vec4 t = texture(uTwigs, vTwig);
   vec3 n = normalize(vNormal);
-  if (vTwig.x < 0.0) {
+  if (vStone > 0.5) {
+    // Rough all over, with darker stains.
+    vec4 coarse = texture(uNoise, vBark * 0.55) * 2.0 - 1.0;
+    vec4 grain = texture(uNoise, vBark * 2.3) * 2.0 - 1.0;
+    outColor.a = 1.0;
+    t = vec4(clamp(0.6 + 0.45 * coarse.x + 0.4 * grain.x, 0.1, 1.2), 2.0, 0.0, 1.0);
+    vec3 tilt = 0.3 * coarse.yzw + 0.35 * grain.yzw;
+    n = normalize(n - (tilt - n * dot(tilt, n)));
+  } else if (vTwig.x < 0.0) {
     // Furrows run along the trunk; moss and damp stain it in patches.
     vec4 furrow = texture(uNoise, vBark * vec3(1.0, 0.16, 1.0) * 0.55) * 2.0 - 1.0;
     float stain = texture(uNoise, vBark * 0.06).r;
@@ -225,7 +253,7 @@ void main() {
   shade(vec3(t.r, t.g * 0.5, vOpen), n);
 }`;
 
-const PORTRAIT_VERTEX = VERTEX_SHARED + /* glsl */ `
+const portraitVertex = (plants: PlantKinds) => vertexShared(plants) + /* glsl */ `
 uniform vec3 uUp;
 uniform float uAltKm;
 uniform float uCount;
@@ -262,6 +290,11 @@ void main() {
   // At four places inside the crown; the corners of the picture lie outside it.
   vLit.x = treeShareOn(center + (right * position.x * 0.45 + above * position.y * 0.55) * radius, center, height, false, dist * 0.001, dist < 400.0);
   vLit.y = treeShareOn(foot + uUp * 0.15 * height, center, height, true, dist * 0.001, false);
+  float girth = girthOf();
+  right *= girth;
+  above *= mix(1.0, girth, clamp(dot(to, uUp), 0.0, 1.0));
+  float top = 0.5 + 0.5 * position.y;
+  center += swayOf(foot) * top * top;
   // Stand the picture before the crown, not through its middle, or slopes would cut it off.
   float pull = min(0.5 * dist, radius * 0.7);
   project((center + (right * position.x + above * position.y) * radius) * (1.0 - pull / dist));
@@ -297,7 +330,7 @@ export interface TreeTextures {
   portraits: THREE.WebGLRenderTarget;
 }
 
-export function createTreeMaterials(globals: Globals, uLogFC: THREE.IUniform<number>, art: TreeTextures, coverage: boolean) {
+export function createTreeMaterials(plants: PlantKinds, globals: Globals, uLogFC: THREE.IUniform<number>, art: TreeTextures, coverage: boolean) {
   const grove: GroveUniforms = {
     uUp: { value: new THREE.Vector3() }, uAltKm: { value: 0 }, uCount: { value: 1 }, uFar: { value: 1 }, uGrown: { value: 1 },
   };
@@ -307,10 +340,10 @@ export function createTreeMaterials(globals: Globals, uLogFC: THREE.IUniform<num
     glslVersion: THREE.GLSL3, side: THREE.DoubleSide, alphaToCoverage: coverage, defines: coverage ? { COVERAGE: 1 } : {},
   } as const;
   const model = new THREE.ShaderMaterial({
-    ...common, vertexShader: MODEL_VERTEX, fragmentShader: MODEL_FRAGMENT, uniforms: { ...globals, uLogFC, uNear, uTwigs: { value: art.twigs } },
+    ...common, vertexShader: modelVertex(plants), fragmentShader: MODEL_FRAGMENT, uniforms: { ...globals, uLogFC, uNear, uTwigs: { value: art.twigs } },
   });
   const portrait = new THREE.ShaderMaterial({
-    ...common, vertexShader: PORTRAIT_VERTEX, fragmentShader: PORTRAIT_FRAGMENT,
+    ...common, vertexShader: portraitVertex(plants), fragmentShader: PORTRAIT_FRAGMENT,
     uniforms: { ...globals, ...grove, uLogFC, uNear, uPortraits: { value: art.portraits.textures[0] }, uNormals: { value: art.portraits.textures[1] } },
   });
   return { model, portrait, grove, uNear };

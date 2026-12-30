@@ -2,14 +2,16 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { dirToFace } from '../src/core/cubeSphere';
 import { add, length, normalize, type Vec3 } from '../src/core/math';
 import { Rng } from '../src/core/rng';
-import { growTrees, REACH } from '../src/render/trees/treeModels';
+import { UNDERGROWTH } from '../src/render/cover/undergrowthModels';
+import { SHAPES } from '../src/render/trees/plantKinds';
+import { TREES } from '../src/render/trees/treeModels';
 import { share } from '../src/render/trees/treeMaterial';
-import { drawTwigs, TWIG } from '../src/render/trees/twigTexture';
+import { drawTwigs, TWIG, TWIG_COLUMNS, TWIG_ROWS, twigCell } from '../src/render/trees/twigTexture';
 import { compileKernel, makeKernel } from '../src/world/kernel';
 import { biomeName } from '../src/world/surface';
 import { Terrain } from '../src/world/terrain';
 import { buildTile, type TileData, type TileKey } from '../src/world/tileBuilder';
-import { KIND, KINDS, MAX_TREES, TREE_LEVEL, TURNS } from '../src/world/trees';
+import { KIND, KINDS, MAX_TREES, TREE_LEVEL, VARIANTS } from '../src/world/trees';
 import { hashArray, smallAtlas } from './fixtures';
 
 const RADIUS = 6_371_000;
@@ -22,7 +24,7 @@ const keyAt = (d: Vec3, level = TREE_LEVEL): TileKey => {
   return { face: f.face, level, ix: Math.floor((f.s * 0.5 + 0.5) * n), iy: Math.floor((f.t * 0.5 + 0.5) * n) };
 };
 const count = (t: TileData) => (t.trees ? t.trees.look.length / 4 : 0);
-const kindOf = (t: TileData, k: number) => Math.floor(t.trees!.look[k * 4 + 3] / TURNS);
+const kindOf = (t: TileData, k: number) => Math.floor(t.trees!.look[k * 4 + 3] / VARIANTS);
 
 const NEEDED = ['Tropical rainforest', 'Boreal forest', 'Savanna', 'Desert', 'Ice sheet'];
 /** Tiles by the landscape at their middle. */
@@ -120,12 +122,14 @@ describe('planting', () => {
   });
 });
 
-describe('tree models', () => {
-  const models = growTrees();
-
-  it('are whole, and fit the pictures taken of them', () => {
-    expect(models).toHaveLength(KINDS);
-    models.forEach((m, kind) => {
+describe('plant models', () => {
+  it.each([['trees', TREES], ['undergrowth', UNDERGROWTH]] as const)('of the %s are whole, and fit the pictures taken of them', (_, plants) => {
+    const models = plants.grow();
+    expect(models).toHaveLength(plants.kinds * SHAPES);
+    // A byte holds the kind and its 32 variants.
+    expect(plants.kinds * VARIANTS).toBeLessThanOrEqual(256);
+    models.forEach((m, k) => {
+      const kind = Math.floor(k / SHAPES);
       const n = m.open.length;
       expect(m.position).toHaveLength(n * 3);
       expect(m.uv).toHaveLength(n * 2);
@@ -134,28 +138,34 @@ describe('tree models', () => {
       let top = 0;
       for (let i = 0; i < n; i++) {
         const [x, y, z] = m.position.subarray(i * 3, i * 3 + 3);
-        expect(Math.hypot(x, y - 0.5, z)).toBeLessThan(REACH[kind]);
+        expect(Math.hypot(x, y - 0.5, z)).toBeLessThan(plants.reach[kind]);
         expect(Math.hypot(...m.normal.subarray(i * 3, i * 3 + 3))).toBeCloseTo(1, 3);
         expect(m.open[i]).toBeGreaterThanOrEqual(0);
         expect(m.open[i]).toBeLessThanOrEqual(1);
         top = Math.max(top, y);
       }
       expect(top).toBeGreaterThan(0.85);
-      expect(top).toBeLessThan(1.15);
+      expect(top).toBeLessThan(1.2);
       expect(m.index.length / 3).toBeLessThan(1000);
     });
   });
 
+  it('come in shapes that differ', () => {
+    for (const plants of [TREES, UNDERGROWTH]) {
+      const models = plants.grow().map((m) => hashArray(m.position));
+      expect(new Set(models).size).toBe(models.length);
+    }
+  });
+
   it('carry twigs that keep clear of each other in the texture', () => {
     const d = drawTwigs();
-    const size = Math.sqrt(d.length / 4);
-    const cell = size / 2;
+    const cell = Math.sqrt(d.length / 4 / TWIG_COLUMNS / TWIG_ROWS);
     for (const c of Object.values(TWIG)) {
-      const [x, y] = [(c & 1) * cell, (c >> 1) * cell];
+      const [x, y] = twigCell(c).map((v) => v * cell);
       let filled = 0;
       for (let j = 0; j < cell; j++) {
         for (let i = 0; i < cell; i++) {
-          const a = d[((y + j) * size + x + i) * 4 + 3];
+          const a = d[((y + j) * TWIG_COLUMNS * cell + x + i) * 4 + 3];
           if (a > 127) filled++;
           if (i === 0 || j === 0 || i === cell - 1 || j === cell - 1) expect(a).toBe(0);
         }

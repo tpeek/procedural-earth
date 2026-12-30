@@ -96,6 +96,7 @@ seed ─▶ atlas worker ─▶ Atlas ─▶ tile workers ─▶ TileData ─▶
 | `src/workers` | Worker entry points and their message types |
 | `src/render` | Materials, atmosphere, clouds, stars, exposure |
 | `src/render/trees` | Models of five kinds of tree, pictures of them, and drawing the woods |
+| `src/render/cover` | What covers the ground near the eye: grass, stones, and the models of shrubs, ferns and rocks |
 | `src/nav` | Camera, input, flights, discovery mode |
 | `src/ui`, `src/app` | Interface; engine loop, clock, quality, links |
 
@@ -164,6 +165,19 @@ Some decisions worth knowing before changing things:
   that, each is a picture from the nearest of 32 sides, taken of the models at start-up. With distance
   fewer are drawn, and the last ones take on the colour of the ground, which hides the edge of the
   woods at 3 to 4 km. No image or model is downloaded: leaves are drawn by `twigTexture.ts`.
+- **Undergrowth is planted like the trees, on the finest tiles.** `undergrowth.ts` places bushes, heath,
+  desert scrub, ferns, boulders and crags by climate, slope and the ground's colours, exactly on the
+  triangles that are drawn there. The same `Forest` class draws them. A family of plants (`plantKinds.ts`)
+  says what differs: its kinds, their size, and how they sway. Every kind of plant has two shapes.
+- **Grass and small stones are not stored anywhere.** `plots.ts` finds the squares of the mesh near the
+  eye on which something grows, and the shaders in `coverMaterial.ts` work out every blade and stone from
+  the number of its square. They read the height, colour and shade of the ground there, so grass takes on
+  the colour of the meadow it stands in. It thins out up to 80 m away on High, while the ground below
+  loses the shade between the blades at the same rate, which hides the edge.
+- **Buffers that change every frame go through `StreamAttribute`.** Updating a small buffer in place made
+  Chrome wait for the picture before, which cost 3 to 6 ms. Fresh memory each time costs nothing.
+- **New shaders are rehearsed.** `rehearse.ts` has the browser compile them while the planet loads. Before,
+  the first grass of a descent stopped the picture for 0.15 s.
 - **Mountains throw shadows through nested maps.** `shadows.ts` keeps up to nine square maps around
   the camera, each twice as wide as the one before, the largest 2,100 km to each side. For every
   spot they hold how high the shadow reaches above the ground there, once for the lower and once
@@ -195,11 +209,12 @@ Some decisions worth knowing before changing things:
 ## Tests and tools
 
 ```bash
-npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, shadows, lakes and salt flats, mipmaps, loading order, worker pool, deleting shaders, navigation, links
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, undergrowth, grass, shadows, lakes and salt flats, mipmaps, loading order, worker pool, deleting shaders, navigation, links
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
 npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees
+npm run check -- plants        # grass, stones and shrubs where they belong, moving in the wind, without piling up memory
 npm run check -- soak          # accelerated discovery; watches memory and clearance
 npm run check -- touch         # real multi-touch events on a phone-sized page (Chrome only)
 npm run same-world             # is it the same planet in three browsers, in WebAssembly and in TypeScript?
@@ -324,10 +339,26 @@ Shadows of trees cost another 0.5 ms in a savanna and 1.0 ms above dense forest,
 Ultra. That was switched on and off in turns too, but on mains power; Low Power Mode has not been
 measured. Drawing one map takes 0.1 to 0.8 ms, up to ten times a second in a still view.
 
+Grass, stones, shrubs, a second shape per tree, wind and finer soil together make a frame at eye level
+1 to 3 ms longer. Chip time of whole frames, the published version before them against this one, in
+turns (Chrome, High, 1280 × 800, on battery in Low Power Mode while other programs were busy):
+
+| View from 2 m up | Before | With ground cover |
+| --- | --- | --- |
+| Grassland | 15 ms | 16 to 17 ms |
+| Desert | 15 ms | 16 ms |
+| Tundra | 15 ms | 18 ms |
+| Forest | 23 ms | 25 to 26 ms |
+
+Neither version held 60 frames a second in these views in that mode. On mains power this has not been
+measured yet.
+
 ## Current limitations
 
-- **Trees are the only plants.** No shrubs, grass or rocks as objects, so open ground is still flat
-  at eye level. Every tree of a kind has the same shape, turned and scaled. They do not move in wind.
+- **Plants repeat.** Every kind of tree, shrub and rock has two shapes, turned, stretched and scaled.
+  Grass is of one kind everywhere, without flowers or reeds. Shadows do not sway with the plants.
+- **Grass ends** 32 to 110 m away, depending on the quality, and shrubs at about 300 to 900 m. Low, flat
+  light can still show where. No grass grows below water, and no driftwood or shells lie on beaches.
 - **Shadows of trees** are the outlines of pictures from eight sides and four heights, so up close they
   do not match every branch. During a fast descent they follow new trees with a delay of up to a tenth
   of a second. They fade out with the trees, on High between about 1 and 2.5 km, where a pattern

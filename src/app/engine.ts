@@ -8,22 +8,28 @@ import { createGlobals } from '../render/globals';
 import { createNoiseTexture } from '../render/noiseTexture';
 import { PostProcess } from '../render/postprocess';
 import { clearRetired } from '../render/retire';
-import { TreeArt } from '../render/trees/forest';
+import { UNDERGROWTH } from '../render/cover/undergrowthModels';
+import { PlantArt } from '../render/trees/forest';
+import type { PlantKinds } from '../render/trees/plantKinds';
+import { TREES } from '../render/trees/treeModels';
 import type { TileNode, ViewPoint } from '../terrain/quadtree';
 import { generateAtlas } from '../workers/worldService';
 import type { Progress } from '../world/atlas/buildAtlas';
 import { EARTHLIKE, makeWorld } from '../world/config';
+import { TREE_LEVEL } from '../world/trees';
+import { UNDERGROWTH_LEVEL } from '../world/undergrowth';
 import { FrameGovernor, QUALITY, samplesFor, splitFactorFor, type QualityLevel } from './quality';
 import { PlanetClock } from './time';
-import { World } from './world';
+import { type Flora, World } from './world';
 
 const NEAR = 0.4;
 const FAR = 2.5e8;
 
 /** Mean scene luminance that needs no correction: temperate land in mid-morning. */
 const KEY_LIGHT = 0.3;
-/** Trees this close throw shadows even when they are out of view themselves, in metres. */
+/** Trees and shrubs this close throw shadows even when they are out of view themselves, in metres. */
 const TREES_AROUND = 500;
+const SHRUBS_AROUND = 40;
 /** Scene light below which most of the view must lie in the shade: even the open sea has more. */
 const SHADE_LIGHT = 0.1;
 
@@ -47,12 +53,13 @@ export class Engine {
   };
   private readonly camera = new THREE.PerspectiveCamera(38, 1, NEAR, FAR);
   private readonly post: PostProcess;
-  private trees: TreeArt | null = null;
+  private readonly art: { [K in keyof Flora]: PlantArt | null } = { trees: null, undergrowth: null };
   private last = 0;
   private generation = 0;
   private running = false;
   private meterGain = 1;
   private readonly around: TileNode[] = [];
+  private readonly beside: TileNode[] = [];
   private cloudFade = 1;
 
   constructor(readonly canvas: HTMLCanvasElement, quality: QualityLevel) {
@@ -92,7 +99,7 @@ export class Engine {
     });
     if (ticket !== this.generation) return null;
     const old = this.world;
-    this.world = new World(atlas, this.renderer, this.globals, this.view, QUALITY[this.quality], camera, this.treeArt());
+    this.world = new World(atlas, this.renderer, this.globals, this.view, QUALITY[this.quality], camera, this.flora());
     old?.dispose();
     return this.world;
   }
@@ -105,19 +112,23 @@ export class Engine {
     const old = this.world;
     if (old) {
       const camera = { ...old.nav.state };
-      this.world = new World(old.atlas, this.renderer, this.globals, this.view, QUALITY[level], camera, this.treeArt());
+      this.world = new World(old.atlas, this.renderer, this.globals, this.view, QUALITY[level], camera, this.flora());
       old.dispose();
     }
     this.resize();
   }
 
-  private treeArt(): TreeArt {
-    const { portrait } = QUALITY[this.quality].trees;
-    if (this.trees?.cell !== portrait) {
-      this.trees?.dispose();
-      this.trees = new TreeArt(this.renderer, portrait);
-    }
-    return this.trees;
+  private flora(): Flora {
+    const q = QUALITY[this.quality];
+    const get = (name: keyof Flora, plants: PlantKinds): PlantArt => {
+      const { portrait } = q[name];
+      if (this.art[name]?.cell !== portrait) {
+        this.art[name]?.dispose();
+        this.art[name] = new PlantArt(this.renderer, plants, portrait);
+      }
+      return this.art[name];
+    };
+    return { trees: get('trees', TREES), undergrowth: get('undergrowth', UNDERGROWTH) };
   }
 
   start(): void {
@@ -231,12 +242,18 @@ export class Engine {
 
     const view = this.viewPoint(eye, look, up, right, nav.lens.tanHalfFov, aspect);
     world.terrain.update(view, look, dt, this.prefetchView(nav, aspect));
-    world.terrain.treesNear(eye, TREES_AROUND, this.around);
+    world.terrain.carriersNear(eye, TREES_AROUND, TREE_LEVEL, this.around);
     world.forest.update(world.terrain.wooded, this.around, eye, view.splitFactor, dt);
+    world.terrain.carriersNear(eye, SHRUBS_AROUND, UNDERGROWTH_LEVEL, this.beside);
+    world.undergrowth.update(world.terrain.finest, this.beside, eye, view.splitFactor, dt);
     const ground = world.terrain.heightAt(upDir);
+    world.wind.update(eye, dt);
+    world.probe.update(eye, ground);
+    world.cover.update(world.terrain.finest, world.terrain.look, eye, view.planes, dt);
     const { drawn } = world.shadows;
     world.shadows.update(eye, ground, sun, world.terrain.roots, world.terrain.changes, dt);
-    world.treeShadows.update(eye, ground, sun, world.forest.casters, world.forest.changes, world.shadows.drawn > drawn, dt);
+    const casters = [...world.forest.casters, ...world.undergrowth.casters];
+    world.treeShadows.update(eye, ground, sun, casters, world.forest.changes + world.undergrowth.changes, world.shadows.drawn > drawn, dt);
 
     this.renderer.setRenderTarget(this.post.target);
     this.renderer.render(world.scene, cam);

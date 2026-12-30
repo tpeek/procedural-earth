@@ -1,6 +1,7 @@
 /** Quality presets and the governor that trades resolution for frame time. */
+import type { CoverSettings } from '../render/cover/plots';
 import type { ShadowSettings } from '../render/shadows';
-import type { TreeSettings } from '../render/trees/forest';
+import type { PlantSettings, TreeSettings } from '../render/trees/forest';
 
 export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra';
 
@@ -21,14 +22,17 @@ export interface QualitySettings {
   cloudMap: number;
   anisotropy: number;
   trees: TreeSettings;
+  /** Shrubs, ferns and rocks. */
+  undergrowth: PlantSettings;
   shadows: ShadowSettings;
+  cover: CoverSettings;
 }
 
 export const QUALITY: Record<QualityLevel, QualitySettings> = {
-  low: { label: 'Low', texels: 64, quads: 32, texelPixels: 3.2, cacheSize: 720, maxPixelRatio: 1, msaa: 0, airSteps: 5, cloudMap: 512, anisotropy: 2, trees: { reach: 0.5, near: 30, portrait: 64, shade: 512 }, shadows: { texels: 256, maps: 8 } },
-  medium: { label: 'Medium', texels: 128, quads: 32, texelPixels: 2.7, cacheSize: 380, maxPixelRatio: 1.25, msaa: 4, airSteps: 6, cloudMap: 1024, anisotropy: 4, trees: { reach: 0.8, near: 60, portrait: 128, shade: 1024 }, shadows: { texels: 512, maps: 8 } },
-  high: { label: 'High', texels: 128, quads: 32, texelPixels: 2, cacheSize: 560, maxPixelRatio: 1.5, msaa: 4, airSteps: 8, cloudMap: 1024, anisotropy: 4, trees: { reach: 1, near: 90, portrait: 128, shade: 1024 }, shadows: { texels: 512, maps: 9 } },
-  ultra: { label: 'Ultra', texels: 128, quads: 64, texelPixels: 1.4, cacheSize: 900, maxPixelRatio: 2, msaa: 4, airSteps: 10, cloudMap: 2048, anisotropy: 8, trees: { reach: 1, near: 130, portrait: 128, shade: 2048 }, shadows: { texels: 1024, maps: 9 } },
+  low: { label: 'Low', texels: 64, quads: 32, texelPixels: 3.2, cacheSize: 720, maxPixelRatio: 1, msaa: 0, airSteps: 5, cloudMap: 512, anisotropy: 2, trees: { reach: 0.5, near: 30, portrait: 64, shade: 512 }, shadows: { texels: 256, maps: 8 }, undergrowth: { reach: 0.45, near: 12, portrait: 48 }, cover: { range: 32, blades: 70, stones: 5 } },
+  medium: { label: 'Medium', texels: 128, quads: 32, texelPixels: 2.7, cacheSize: 380, maxPixelRatio: 1.25, msaa: 4, airSteps: 6, cloudMap: 1024, anisotropy: 4, trees: { reach: 0.8, near: 60, portrait: 128, shade: 1024 }, shadows: { texels: 512, maps: 8 }, undergrowth: { reach: 0.7, near: 20, portrait: 64 }, cover: { range: 55, blades: 130, stones: 9 } },
+  high: { label: 'High', texels: 128, quads: 32, texelPixels: 2, cacheSize: 560, maxPixelRatio: 1.5, msaa: 4, airSteps: 8, cloudMap: 1024, anisotropy: 4, trees: { reach: 1, near: 90, portrait: 128, shade: 1024 }, shadows: { texels: 512, maps: 9 }, undergrowth: { reach: 0.85, near: 30, portrait: 96 }, cover: { range: 80, blades: 220, stones: 14 } },
+  ultra: { label: 'Ultra', texels: 128, quads: 64, texelPixels: 1.4, cacheSize: 900, maxPixelRatio: 2, msaa: 4, airSteps: 10, cloudMap: 2048, anisotropy: 8, trees: { reach: 1, near: 130, portrait: 128, shade: 2048 }, shadows: { texels: 1024, maps: 9 }, undergrowth: { reach: 1, near: 45, portrait: 96 }, cover: { range: 110, blades: 300, stones: 20 } },
 };
 
 export function suggestQuality(): QualityLevel {

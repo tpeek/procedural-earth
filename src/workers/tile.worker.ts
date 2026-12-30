@@ -22,7 +22,7 @@ self.onmessage = (e: MessageEvent<TileRequest>) => {
     const res: TileResponse = { type: 'tile', id: msg.id, tile, ms: performance.now() - t0 };
     self.postMessage(res, [
       tile.position.buffer, tile.morph.buffer, tile.heights.buffer, tile.color.buffer, tile.data.buffer, tile.index.buffer,
-      ...(tile.trees ? [tile.trees.place.buffer, tile.trees.look.buffer] : []),
+      ...[tile.trees, tile.undergrowth].flatMap((t) => (t ? [t.place.buffer, t.look.buffer] : [])),
     ] as Transferable[]);
   } else {
     const s = terrain.evaluate(msg.dir[0], msg.dir[1], msg.dir[2], msg.spacing);

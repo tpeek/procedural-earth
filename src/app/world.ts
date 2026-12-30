@@ -6,23 +6,40 @@ import { CameraState } from '../nav/cameraModel';
 import { Navigator } from '../nav/navigator';
 import { AtmosphereTables } from '../render/atmosphere';
 import { bakeCloudMap, CloudLayers, type ViewUniforms } from '../render/clouds';
+import { GroundCover } from '../render/cover/groundCover';
 import type { Globals } from '../render/globals';
+import { LightProbe } from '../render/lightProbe';
 import { GroundShadows } from '../render/shadows';
 import { Sky } from '../render/sky';
-import { Forest, type TreeArt } from '../render/trees/forest';
+import { Forest, type PlantArt } from '../render/trees/forest';
 import { TreeShadows } from '../render/trees/treeShadows';
+import { Wind } from '../render/wind';
+import { MAX_LEVEL } from '../terrain/quadtree';
 import { TerrainRenderer } from '../terrain/terrainRenderer';
 import { TileWorkerPool } from '../workers/worldService';
 import type { Atlas } from '../world/atlas/format';
+import { tileSize } from '../world/tileBuilder';
+import { MAX_TREES } from '../world/trees';
+import { MAX_UNDERGROWTH } from '../world/undergrowth';
 import type { QualitySettings } from './quality';
+
+/** Models and pictures of everything that grows, in the sizes that one quality asks for. */
+export interface Flora {
+  trees: PlantArt;
+  undergrowth: PlantArt;
+}
 
 export class World {
   readonly scene = new THREE.Scene();
   readonly pool: TileWorkerPool;
   readonly terrain: TerrainRenderer;
   readonly forest: Forest;
+  readonly undergrowth: Forest;
   readonly shadows: GroundShadows;
   readonly treeShadows: TreeShadows;
+  readonly cover: GroundCover;
+  readonly probe: LightProbe;
+  readonly wind: Wind;
   readonly clouds: CloudLayers;
   readonly sky: Sky;
   readonly nav: Navigator;
@@ -32,7 +49,7 @@ export class World {
 
   constructor(
     readonly atlas: Atlas, renderer: THREE.WebGLRenderer, globals: Globals, view: ViewUniforms,
-    quality: QualitySettings, camera: CameraState, trees: TreeArt,
+    quality: QualitySettings, camera: CameraState, flora: Flora,
   ) {
     this.radius = atlas.config.radius;
     globals.uRg.value = this.radius / 1000;
@@ -47,12 +64,16 @@ export class World {
     });
     this.terrain.material.tile.uAirSteps.value = quality.airSteps;
     this.shadows = new GroundShadows(renderer, globals, quality.shadows, this.radius, quality.quads);
-    this.forest = new Forest(trees, globals, view.uLogFC, quality.trees, quality.msaa > 0);
-    this.treeShadows = new TreeShadows(renderer, globals, trees, quality.trees.shade, this.radius);
+    this.forest = new Forest(flora.trees, globals, view.uLogFC, quality.trees, quality.msaa > 0, (t) => t.trees, MAX_TREES, false);
+    this.undergrowth = new Forest(flora.undergrowth, globals, view.uLogFC, quality.undergrowth, quality.msaa > 0, (t) => t.undergrowth, MAX_UNDERGROWTH, true);
+    this.treeShadows = new TreeShadows(renderer, globals, [flora.trees, flora.undergrowth], quality.trees.shade, this.radius);
+    this.cover = new GroundCover(renderer.getContext() as WebGL2RenderingContext, globals, view.uLogFC, quality.cover, quality.texels, quality.quads, tileSize(this.radius, MAX_LEVEL));
+    this.probe = new LightProbe(renderer, globals);
+    this.wind = new Wind(globals);
     this.terrain.treeReach = (node, splitFactor) => this.forest.reach(node, splitFactor);
     this.clouds = new CloudLayers(globals, view);
     this.sky = new Sky(globals, view, subSeed(atlas.config.seed, 'stars'));
-    this.scene.add(this.sky.stars, this.forest.group, this.terrain.group, this.sky.dome, this.clouds.low, this.clouds.high);
+    this.scene.add(this.sky.stars, this.forest.group, this.undergrowth.group, this.cover.group, this.terrain.group, this.sky.dome, this.clouds.low, this.clouds.high);
     this.scene.matrixWorldAutoUpdate = false;
     this.nav = new Navigator(camera, this.radius, (d) => this.terrain.heightAt(d));
     this.nav.snap();
@@ -62,8 +83,11 @@ export class World {
     this.pool.dispose();
     this.terrain.dispose();
     this.forest.dispose();
+    this.undergrowth.dispose();
     this.shadows.dispose();
     this.treeShadows.dispose();
+    this.cover.dispose();
+    this.probe.dispose();
     this.clouds.dispose();
     this.sky.dispose();
     this.cloudMap.dispose();

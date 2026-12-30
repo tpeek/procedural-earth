@@ -1,35 +1,41 @@
-/** Draws the trees around the viewer. Tiles bring them along from the workers; this class keeps
- *  their buffers, thins them out with distance and swaps in models where one stands close. */
+/** Draws the plants around the viewer: trees, or the undergrowth. Tiles bring them along from the
+ *  workers; this class keeps their buffers, thins them out with distance and swaps in models where
+ *  one stands close. */
 import * as THREE from 'three';
 import type { Vec3 } from '../../core/math';
 import { type TileNode, tileDistance } from '../../terrain/quadtree';
-import { KINDS, MAX_TREES, TURNS, type Trees } from '../../world/trees';
+import type { TileData } from '../../world/tileBuilder';
+import { type Trees, VARIANTS } from '../../world/trees';
 import type { Globals } from '../globals';
+import { rehearse } from '../rehearse';
 import { retire } from '../retire';
+import { FACINGS, type PlantKinds, SHAPES } from './plantKinds';
 import { takePortraits } from './portraits';
 import { createTreeMaterials, drawn, type TreeTextures } from './treeMaterial';
-import { growTrees } from './treeModels';
 import { createTwigTexture } from './twigTexture';
 
-export interface TreeSettings {
+export interface PlantSettings {
   /** How far trees reach, as a share of the distance up to which their tiles are loaded. */
   reach: number;
   /** Distance up to which trees are models, metres. */
   near: number;
   /** Pixels per side of a portrait. */
   portrait: number;
-  /** Texels along a side of each of their shadow maps. */
+}
+
+export interface TreeSettings extends PlantSettings {
+  /** Texels along a side of each shadow map, for trees and undergrowth alike. */
   shade: number;
 }
 
-/** Models and pictures of the trees. They do not depend on the planet and outlive it. */
-export class TreeArt implements TreeTextures {
+/** Models and pictures of a family of plants. They do not depend on the planet and outlive it. */
+export class PlantArt implements TreeTextures {
   readonly models: THREE.BufferGeometry[];
   readonly twigs: THREE.Texture;
   readonly portraits: THREE.WebGLRenderTarget;
 
-  constructor(renderer: THREE.WebGLRenderer, readonly cell: number) {
-    this.models = growTrees().map((m) => {
+  constructor(renderer: THREE.WebGLRenderer, readonly plants: PlantKinds, readonly cell: number) {
+    this.models = plants.grow().map((m) => {
       const g = new THREE.BufferGeometry();
       g.setIndex(new THREE.BufferAttribute(m.index, 1));
       g.setAttribute('position', new THREE.BufferAttribute(m.position, 3));
@@ -40,7 +46,7 @@ export class TreeArt implements TreeTextures {
       return g;
     });
     this.twigs = createTwigTexture();
-    this.portraits = takePortraits(renderer, this.models, this.twigs, cell);
+    this.portraits = takePortraits(renderer, plants, this.models, this.twigs, cell);
   }
 
   dispose(): void {
@@ -50,7 +56,7 @@ export class TreeArt implements TreeTextures {
   }
 }
 
-/** Most models of one kind at a time. A closed wood has about 900 trees within Ultra's range. */
+/** Most models of one shape at a time. A closed wood has about 900 trees within Ultra's range. */
 const MAX_NEAR = 1200;
 const GROW_SECONDS = 0.7;
 /** Frames after which the buffers of a grove out of sight may go to another. */
@@ -93,6 +99,9 @@ class Grove extends Stand {
 
 /** A grove as its shadows need it. */
 export interface Caster {
+  art: PlantArt;
+  /** Too low for its shadow to be seen from far away. */
+  low: boolean;
   geometry: THREE.InstancedBufferGeometry;
   center: Vec3;
   up: Vec3;
@@ -116,11 +125,17 @@ export class Forest {
   private readonly groves = new Map<TileNode, Grove>();
   private readonly free: Grove[] = [];
   private readonly near: Stand[];
-  private readonly filled = new Array<number>(KINDS).fill(0);
+  private readonly filled: number[];
   private frame = 0;
 
-  constructor(art: TreeArt, globals: Globals, uLogFC: THREE.IUniform<number>, private readonly settings: TreeSettings, coverage: boolean) {
-    this.materials = createTreeMaterials(globals, uLogFC, art, coverage);
+  /** @param plantsOf the plants that a tile brings along  @param most plants on one tile, at most
+   *  @param low whether they are too low to throw shadows that are seen from far away */
+  constructor(
+    private readonly art: PlantArt, globals: Globals, uLogFC: THREE.IUniform<number>, private readonly settings: PlantSettings, coverage: boolean,
+    private readonly plantsOf: (tile: TileData) => Trees | null, private readonly most: number, private readonly low: boolean,
+  ) {
+    this.materials = createTreeMaterials(art.plants, globals, uLogFC, art, coverage);
+    this.filled = new Array<number>(art.models.length).fill(0);
     this.materials.uNear.value.set(settings.near * 0.72, settings.near);
     this.group.matrixAutoUpdate = false;
     // What stands in front hides ground whose pixels are costly, so draw it first.
@@ -130,6 +145,7 @@ export class Forest {
       this.group.add(s.mesh);
       return s;
     });
+    rehearse(this.group, [this.materials.model, this.materials.portrait]);
   }
 
   /** Distance up to which trees stand on a tile of the level that carries them. */
@@ -145,7 +161,7 @@ export class Forest {
     this.stats.groves = this.stats.portraits = 0;
     this.casters.length = 0;
     for (const node of [...nodes, ...around.filter((n) => !nodes.has(n))]) {
-      const trees = node.data?.trees;
+      const trees = node.data && this.plantsOf(node.data);
       if (!trees) continue;
       const far = this.reach(node, splitFactor);
       const distance = tileDistance(node, eye);
@@ -158,7 +174,7 @@ export class Forest {
       grove.grown = Math.min(1, grove.grown + dt / GROW_SECONDS);
       const { geometry } = grove.mesh;
       geometry.instanceCount = shown;
-      this.casters.push({ geometry, center: node.center, up: node.dir, radius: node.boundRadius, total, far, grown: grove.grown });
+      this.casters.push({ art: this.art, low: this.low, geometry, center: node.center, up: node.dir, radius: node.boundRadius, total, far, grown: grove.grown });
       grove.mesh.visible = nodes.has(node);
       if (!grove.mesh.visible) continue;
       this.show(grove, node, eye, far, total, shown);
@@ -168,7 +184,7 @@ export class Forest {
       if (grove.lastUsed === this.frame) continue;
       if (grove.lastUsed === this.frame - 1) this.changes++;
       grove.mesh.visible = false;
-      if (grove.lastUsed > this.frame - KEEP && node.data?.trees === grove.trees) continue;
+      if (grove.lastUsed > this.frame - KEEP && node.data && this.plantsOf(node.data) === grove.trees) continue;
       this.groves.delete(node);
       this.free.push(grove);
     }
@@ -187,7 +203,7 @@ export class Forest {
     if (!grove) {
       grove = this.free.pop();
       if (!grove) {
-        grove = new Grove(this.quad, this.materials.portrait, MAX_TREES);
+        grove = new Grove(this.quad, this.materials.portrait, this.most);
         grove.mesh.renderOrder = -1;
         this.group.add(grove.mesh);
       }
@@ -231,10 +247,11 @@ export class Forest {
       const y = place[o + 1] + y0;
       const z = place[o + 2] + z0;
       if (x * x + y * y + z * z > reach) continue;
-      const kind = Math.floor(look[o + 3] / TURNS);
-      if (this.filled[kind] >= MAX_NEAR) continue;
-      const to = this.filled[kind]++ * 4;
-      const stand = this.near[kind];
+      const l = look[o + 3];
+      const model = Math.floor(l / VARIANTS) * SHAPES + Math.floor((l % VARIANTS) / FACINGS);
+      if (this.filled[model] >= MAX_NEAR) continue;
+      const to = this.filled[model]++ * 4;
+      const stand = this.near[model];
       const p = stand.place.array;
       p[to] = x;
       p[to + 1] = y;

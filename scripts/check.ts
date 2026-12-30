@@ -1,5 +1,5 @@
 /** Browser checks against a running dev or preview server.
- *  tsx scripts/check.ts frames | zoom | ui | shadows | touch | soak   (each takes about a minute)
+ *  tsx scripts/check.ts frames | zoom | ui | shadows | plants | touch | soak   (each takes about a minute)
  *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
  *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
@@ -393,12 +393,13 @@ if (mode === 'shadows') {
       // Half axes of each kind's crown and the height of its middle, as shares of the tree's height.
       const crowns = [[0.2, 0.2, 0.58], [0.05, 0.25, 0.5], [0.2, 0.12, 0.76], [0.4, 0.09, 0.7], [0.06, 0.04, 0.75]];
       const trees: { foot: number[]; h: number; kind: number }[] = [];
-      for (const c of w.forest.casters) {
+      const shrubs: typeof trees = [];
+      for (const c of [...w.forest.casters, ...w.undergrowth.casters]) {
         const at = c.geometry.getAttribute('aPlace').array;
         const look = c.geometry.getAttribute('aLook').array;
         for (let i = 0; i < c.geometry.instanceCount!; i++) {
           const p = [0, 1, 2].map((k) => at[i * 4 + k] + c.center[k] - f.origin[k]);
-          if (Math.hypot(...p) < 400) trees.push({ foot: p, h: at[i * 4 + 3], kind: Math.floor(look[i * 4 + 3] / 32) });
+          if (Math.hypot(...p) < 400) (c.low ? shrubs : trees).push({ foot: p, h: at[i * 4 + 3], kind: Math.floor(look[i * 4 + 3] / 32) });
         }
       }
       const up = f.origin.map((x) => x / Math.hypot(...f.origin));
@@ -442,6 +443,11 @@ if (mode === 'shadows') {
             height = t.h;
           }
         }
+        for (const t of shrubs) {
+          const all = t.foot.map((x, c) => x + up[c] * t.h * 0.5 - g[c]);
+          const near = dot(all, f.sun);
+          clear = Math.min(clear, Math.hypot(...all.map((x, c) => x - f.sun[c] * near)) / t.h / 1.4);
+        }
         const i = Math.floor(((dot(g, f.x) - f.middle[0]) / f.half * 0.5 + 0.5) * n);
         const j = Math.floor(((dot(g, f.y) - f.middle[1]) / f.half * 0.5 + 0.5) * n);
         if (i < 0 || j < 0 || i >= n || j >= n) continue;
@@ -464,6 +470,77 @@ if (mode === 'shadows') {
     });
     check(`the shadows of ${name} are where their crowns hide the sun`, r.missing < 0.06 * r.dark && r.extra < 0.01 * r.lit && r.dark > 200, `${r.dark} spots in shadow, ${r.missing} of them wrongly lit; ${r.lit} in sunlight, ${r.extra} of them wrongly dark`);
   }
+}
+
+if (mode === 'plants') {
+  const views = {
+    meadow: { lat: -32.9921, lon: 71.18611, range: 22, tilt: 86, heading: 20, local: 9 },
+    desert: { lat: -33.09206, lon: -26.92676, range: 22, tilt: 86, heading: 20, local: 9 },
+    forest: { lat: 36.16366, lon: -107.74869, range: 22, tilt: 86, heading: 20, local: 10 },
+  };
+  const see = (v: keyof typeof views, more = {}) => goTo(page, { seed: 'meridian', ...views[v], ...more }, 60_000);
+  const count = () => page.evaluate(() => {
+    const e = window.__earth!.engine;
+    const w = e.world!;
+    return { ...w.cover.stats, shrubs: w.undergrowth.stats.portraits + w.undergrowth.stats.models, near: w.undergrowth.stats.models, geometries: e.renderer.info.memory.geometries, textures: e.renderer.info.memory.textures };
+  });
+  /** Share of the picture's pixels that change while `seconds` pass. */
+  const moved = (seconds: number, part: 'grass' | 'everything' | 'nothing') => page.evaluate(([seconds, part]) => {
+    const e = window.__earth!.engine;
+    const w = e.world!;
+    const gl = e.renderer.getContext();
+    const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+    e.renderer.setAnimationLoop(null);
+    w.cover.enabled = part !== 'nothing';
+    const update = w.undergrowth.update.bind(w.undergrowth);
+    const hide = () => [w.undergrowth.group, w.forest.group].forEach((g) => (g.visible = part === 'everything'));
+    w.undergrowth.update = (...a) => { update(...a); hide(); };
+    const shot = (dt: number) => {
+      e.step(dt);
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    for (let i = 0; i < 4; i++) shot(0.05);
+    const a = shot(0.001);
+    const b = shot(seconds);
+    let n = 0;
+    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
+    w.undergrowth.update = update;
+    w.cover.enabled = w.undergrowth.group.visible = w.forest.group.visible = true;
+    e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
+    return n / (W * H);
+  }, [seconds, part] as const);
+  const percent = (v: number) => `${(100 * v).toFixed(1)} %`;
+  await page.evaluate(() => (window.__earth!.engine.cloudsVisible = false));
+
+  await see('meadow');
+  const meadow = await count();
+  check('a meadow is full of grass', meadow.blades > 20_000 && meadow.shrubs > 50, `${meadow.blades} blades, ${meadow.shrubs} shrubs, ${meadow.near} of them close`);
+  const [still, grass, all] = [await moved(0.5, 'nothing'), await moved(0.5, 'grass'), await moved(0.5, 'everything')];
+  check('the wind moves the grass and nothing else moves', still < 0.002 && grass > 0.02, `${percent(grass)} of the picture changes in half a second, ${percent(still)} without grass`);
+  check('and the shrubs', all > 0.02, percent(all));
+
+  await see('desert');
+  const desert = await count();
+  check('a desert has stones and no grass', desert.stones > 1000 && desert.blades < 0.02 * meadow.blades, `${desert.stones} stones, ${desert.blades} blades`);
+
+  await see('forest');
+  const forest = await count();
+  check('a forest has an undergrowth', forest.shrubs > 500, `${forest.shrubs} plants`);
+
+  await see('meadow', { range: 3000, tilt: 40 });
+  const high = await count();
+  check('none of it is drawn from far above', high.meshes === 0 && high.shrubs === 0, `${high.meshes} meshes, ${high.shrubs} shrubs`);
+
+  // Back and forth between places, memory must not pile up.
+  const sizes: { geometries: number; textures: number }[] = [];
+  for (let k = 0; k < 3; k++) {
+    for (const v of ['meadow', 'desert', 'forest'] as const) await see(v);
+    sizes.push(await count());
+  }
+  const [, first, last] = sizes;
+  check('memory does not grow from visit to visit', last.geometries <= first.geometries * 1.1 && last.textures <= first.textures * 1.1, `${first.geometries} then ${last.geometries} shapes, ${first.textures} then ${last.textures} textures`);
 }
 
 if (mode === 'touch') {
