@@ -16,9 +16,25 @@ export const CH = {
 } as const;
 export const CHANNELS = 8;
 
-/** Rivers as polylines: RIVER_POINTS samples of (x, y, z, level, halfWidth) per reach. */
+/** Rivers as polylines, one per reach, with this many points each. */
 export const RIVER_POINTS = 6;
-export const RIVER_STRIDE = RIVER_POINTS * 5;
+/** What each of these points holds. The line is the axis of the river's valley; `meander.ts`
+ *  bends the river around it. */
+export const KNOT = {
+  x: 0, y: 1, z: 2, level: 3,
+  /** Half the river's width, metres. */
+  half: 4,
+  /** Direction downstream. */
+  tx: 5, ty: 6, tz: 7,
+  /** Grows by one from bend to bend. */
+  phase: 8,
+  /** How freely the river swings, 0..1, and how much it is split into several channels. */
+  loose: 9, split: 10,
+  /** How much of its fall it takes in steps, 0..1, and how firmly it builds land into the sea. */
+  fall: 11, built: 12,
+  size: 13,
+} as const;
+export const RIVER_STRIDE = RIVER_POINTS * KNOT.size;
 
 /** The lake level of vertices without a lake. */
 export const NO_LAKE = -1e5;
@@ -39,8 +55,9 @@ export interface Atlas {
   fields: Float32Array;
   /** Same layout, one channel: lake surface level or NO_LAKE. */
   lake: Float32Array;
-  /** Same layout: index of the river reach through this vertex, or -1. */
-  reach: Int32Array;
+  /** Rivers that can shape the ground, by cell: see `findPassing`. */
+  first: Int32Array;
+  passing: Int32Array;
   rivers: Float32Array;
   /** Same layout, two channels: nearest volcano indices or -1. */
   volcanoAt: Int16Array;

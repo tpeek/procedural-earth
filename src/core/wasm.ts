@@ -86,6 +86,8 @@ export const product = (first: Code, ...rest: Code[]): Code => rest.reduce((a, b
 // Integers and bits.
 /** Two doubles to integers in lanes 0 and 1; lanes 2 and 3 become 0. */
 export const toInts = (a: Code): Code => simd(0xfc, a);
+/** The first two integers as doubles. */
+export const fromInts = (a: Code): Code => simd(0xfe, a);
 export const addInts = (a: Code, b: Code): Code => simd(0xae, a, b);
 export const subInts = (a: Code, b: Code): Code => simd(0xb1, a, b);
 export const mulInts = (a: Code, b: Code): Code => simd(0xb5, a, b);

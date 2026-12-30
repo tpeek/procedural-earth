@@ -39,7 +39,9 @@ export const OUT = {
   /** 1 or 0. */
   wet: 3 * BATCH,
   riparian: 4 * BATCH, riverCover: 5 * BATCH, dunes: 6 * BATCH,
-  salt: 7 * BATCH, size: 8 * BATCH,
+  salt: 7 * BATCH,
+  /** Bare sand or gravel beside a river, or white water on it. */
+  strand: 8 * BATCH, size: 9 * BATCH,
 } as const;
 
 export const DETAIL_OCTAVES = 16;

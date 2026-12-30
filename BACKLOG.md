@@ -63,9 +63,15 @@ sits in the background. The pictures of the trees would have to be taken again.
 Small: a dotted dark line runs along diagonal river banks from close by, where texels of river bed
 and sand alternate; and rivers under polar ice show as a dark green stripe (−81.67, −149.48).
 
-Small: where a river bends, a dead straight cut can run across the side of its valley, for example
-1.5 km north-east of −37.887, −98.325. It is in the ground itself, and shadows make it easier to see.
-*Start:* `land()` in `ground.ts`, where one stretch of river takes over from the next.
+Small: the sides of a deep, straight valley can look planed, as a straight band of bare rock, for example
+1.5 km north-east of −37.887, −98.325. The jumps where one stretch of river took over from the next are
+nearly gone (December 2026); what is left is the even slope itself. *Start:* `steep` and `rise` in `land()` in
+`ground.ts`.
+
+Small: 3 % of river stretches still cross an inlet or a lake that lies lower, on a dam up to hundreds of
+metres high (14.42, 71.26); it was 6.5 % (December 2026). A fifth of them reach a lake above the sea further
+on, which holds them up. Two thirds run to the sea and could lie lower; why they do not is not known yet.
+*Start:* `groundAlong()` and `settle()` in `riverLevels.ts`, for example at −54.085, −140.872.
 
 ## P1: Phase 3 and 4, realism near the ground
 
@@ -78,10 +84,11 @@ Small: where a river bends, a dead straight cut can run across the side of its v
    orbit (December 2026). Left: kinds of cloud by weather, such as flat layers, fair-weather heaps and
    thunderheads; depth for the high veils; shadows of mountains on clouds. *Start:* `cloudHeaps()` and
    `climb()` in `src/render/clouds/shape.ts` and `volume.ts`.
-6. **River character.** Valley sides and river levels are done (December 2026). Left: bends on long
-   straight reaches, varying width, bars, braids, waterfalls at steep steps, proper deltas.
-   *Start:* the river part of `land()` in `ground.ts`, with the same change in `shapeValleys` in
-   `groundWasm.ts`.
+6. **River character, the rest.** Bends, varying width, bars, braids, waterfalls and deltas are done
+   (December 2026). Left: oxbow lakes and old channels beside winding rivers, mist and moving water at
+   falls, currents that show which way a river flows. *Start:*
+   `meander.ts` and `land()` in `ground.ts`, with the same change in `groundWasm.ts`; for moving water,
+   the water part of `src/render/terrainMaterial.ts`.
 7. **Weather at ground level.** Valley fog, rain, snowfall, haze that follows humidity.
 8. **Water.** Shore breakers, swell from wind direction, reflections of nearby terrain. Small: from
    low above the open sea, a straight edge between two tiles can show (6.627, 131.975 from 60 m).

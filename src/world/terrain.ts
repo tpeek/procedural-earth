@@ -41,6 +41,8 @@ export interface TerrainSample {
   dunes: number;
   /** 0..1 salt crust, on the bed of a shrunken lake. */
   salt: number;
+  /** 0..1 bare sand or gravel beside a river; on its water, white water. */
+  strand: number;
   /** Reusable natural variation, about [-1, 1], at decreasing scales. */
   varLow: number;
   varMid: number;
@@ -128,6 +130,7 @@ export class Terrain {
     s.lava = st[S.lava];
     s.dunes = out[OUT.dunes];
     s.salt = out[OUT.salt];
+    s.strand = out[OUT.strand];
     s.varLow = st[S.low];
     s.varMid = st[S.mid];
     s.varHigh = st[S.high];

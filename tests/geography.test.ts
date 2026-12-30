@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { enuBasis } from '../src/core/geo';
 import { addScaled, normalize, type Vec3 } from '../src/core/math';
 import { Rng } from '../src/core/rng';
-import { CH, CHANNELS, NO_LAKE, RIVER_POINTS, RIVER_STRIDE, type Atlas } from '../src/world/atlas/format';
+import { CH, CHANNELS, KNOT, NO_LAKE, RIVER_POINTS, RIVER_STRIDE, type Atlas } from '../src/world/atlas/format';
 import { CubeGrid } from '../src/world/atlas/grid';
 import { Terrain } from '../src/world/terrain';
 import { hashArray, smallAtlas } from './fixtures';
@@ -69,8 +69,8 @@ describe('plausibility', () => {
     expect(n).toBeGreaterThan(50);
     for (let i = 0; i < n; i++) {
       for (let s = 1; s < RIVER_POINTS; s++) {
-        const here = a.rivers[i * RIVER_STRIDE + s * 5 + 3];
-        const before = a.rivers[i * RIVER_STRIDE + (s - 1) * 5 + 3];
+        const here = a.rivers[i * RIVER_STRIDE + s * KNOT.size + KNOT.level];
+        const before = a.rivers[i * RIVER_STRIDE + (s - 1) * KNOT.size + KNOT.level];
         expect(here).toBeLessThanOrEqual(before + 0.01);
       }
     }
@@ -87,10 +87,10 @@ describe('plausibility', () => {
     let inland = 0;
     let seen = 0;
     for (let i = 0; i < n; i++) {
-      const o = i * RIVER_STRIDE + 10;
+      const o = i * RIVER_STRIDE + 2 * KNOT.size;
       const q = [a.rivers[o], a.rivers[o + 1], a.rivers[o + 2]];
       expect(Math.hypot(...q)).toBeCloseTo(1, 6);
-      if (a.rivers[o + 3] < 30) continue;
+      if (a.rivers[o + KNOT.level] < 30) continue;
       // Rivers live in warped space, so walk back to the ground point that maps there.
       let p = [...q];
       for (let k = 0; k < 80; k++) {
@@ -107,7 +107,7 @@ describe('plausibility', () => {
         for (let f = -2; f <= 2 && !found; f++) {
           const g = normalize(addScaled(addScaled(p as Vec3, east, (e * 750) / 6_371_000), north, (f * 750) / 6_371_000));
           const s = terrain.evaluate(g[0], g[1], g[2], 750);
-          found = s.riparian > 0.8 || s.waterLevel > a.rivers[o + 3] - 1;
+          found = s.riparian > 0.8 || s.waterLevel > a.rivers[o + KNOT.level] - 1;
         }
       }
       if (found) seen++;

@@ -93,11 +93,10 @@ const f = new Float64Array(14);
 const H = 0, T = 1, JITTER = 2, VALE = 3, HUM = 4, WARM = 5, COLD = 6, SUMMER = 7, TREES = 8, ARID = 9, SLOPE = 10, LOW = 11, MID = 12, HIGH = 13;
 
 /** Smoothsteps that depend on sample spacing alone, kept from one sample to the next. */
-const at = { spacing: 0, salt: 0, mud: 0, hidden: 0, band: 0, strand: 0, bed: 0 };
+const at = { spacing: 0, salt: 0, hidden: 0, band: 0, strand: 0, bed: 0 };
 export function prepare(spacing: number): Readonly<typeof at> {
   at.spacing = spacing;
   at.salt = smoothstep(9000, 1500, spacing);
-  at.mud = smoothstep(600, 60, spacing);
   at.hidden = 0.3 * smoothstep(60, 6000, spacing);
   at.band = smoothstep(400, 60, spacing);
   at.strand = smoothstep(500, 90, spacing);
@@ -121,6 +120,8 @@ export function shadeSurface(s: TerrainSample, slope: number, spacing: number): 
   o.clarity = saturate(smoothstep(8, 26, s.temperature) * (0.72 + 0.5 * s.varLow) + 0.12 - 0.5 * s.riparian);
   // Inland water carries silt; rivers most of all.
   if (s.waterLevel > 0.5) o.clarity *= 0.6 - 0.45 * s.riparian;
+  // White water is stored as clarity below zero.
+  if (s.wet) o.clarity -= s.strand * (1 + o.clarity);
   if (s.wet && isSeaIce(s) && s.waterLevel < 1) {
     o.frozenSea = true;
     start(C.snow, 1);
@@ -133,6 +134,7 @@ export function shadeSurface(s: TerrainSample, slope: number, spacing: number): 
     saltFlat(s);
     stone(s);
     shore(s);
+    bars(s);
     ice(s);
     if (s.wet) waterBed(s);
   }
@@ -224,7 +226,6 @@ function wetland(s: TerrainSample): void {
   if (!(s.riparian > 0)) return;
   const flat = smoothstep(0.05, 0.008, f[SLOPE]);
   blend(C.wetland, 0.15, s.riparian * flat * smoothstep(0.35, 0.65, f[HUM]) * smoothstep(0, 8, f[T]) * 0.65);
-  blend(C.mud, 0.5, smoothstep(0.985, 1, s.riparian) * flat * 0.4 * at.mud);
 }
 
 /** Where a lake has dried: pale clay at the rim, then a crust of salt that closes toward the
@@ -268,11 +269,22 @@ function stone(s: TerrainSample): void {
 function shore(s: TerrainSample): void {
   if (at.spacing >= 500 || s.wet) return;
   const above = s.height - s.waterLevel;
-  const near = smoothstep(9, 2.5, above + 3 * f[HIGH]);
+  // Grass and mangroves hold the low land that rivers build.
+  const sandy = s.waterLevel <= 0.01 ? 1 - 0.85 * s.riparian : 1;
+  const near = smoothstep(9 * sandy, 2.5 * sandy, above + 3 * sandy * f[HIGH]);
   if (near <= 0) return;
   const strand = near * smoothstep(0.32, 0.1, f[SLOPE]) * at.strand;
   if (s.waterLevel <= 0.01) blend(C.beach, 0.5, strand * smoothstep(-4, 4, f[T]));
-  else blend(C.mud, 0.5, strand * 0.35 * (1 - s.salt));
+  else blend(C.mud, 0.5, strand * 0.35 * (1 - s.salt) * (1 - s.riparian));
+}
+
+/** What rivers leave on the inside of bends and between their channels: gravel in cold country,
+ *  sand in warm. */
+function bars(s: TerrainSample): void {
+  if (!(s.strand > 0) || s.wet) return;
+  const cover = s.strand * (0.8 + 0.4 * f[JITTER]);
+  blend(C.gravel, 0.6, cover);
+  blend(C.beach, 0.5, cover * (0.25 + 0.4 * f[WARM]));
 }
 
 function ice(s: TerrainSample): void {

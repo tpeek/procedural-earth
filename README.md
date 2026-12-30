@@ -166,10 +166,24 @@ Some decisions worth knowing before changing things:
 - **Rivers find their level in the real ground.** The atlas knows heights every 40 km, but mountain
   detail moves the ground by more than a kilometre in between. Rivers that kept the atlas level ran
   along the top of walls or at the bottom of shafts. `riverLevels.ts` looks at the ground along
-  every mountain river, then lowers the water where needed, never uphill and never below the lake
-  or sea it feeds. It adds 0.3 to 0.5 s to the atlas on battery. The river part of `land()` in
+  every mountain river, and along those near the coast for inlets of the sea, then lowers the water where
+  needed, never uphill and never below the lake or sea it feeds. It adds 0.3 to 0.5 s to the atlas on battery. The river part of `land()` in
   `ground.ts` then widens deep valleys until nearly all sides stay below 70°, and lets every river
   nearby shape the ground, so that valleys meet without steps. `tests/valleys.test.ts` holds the limits.
+- **The atlas draws the axis of a river, the ground its course.** An atlas river has a point every 8 km
+  or so. Along it runs a phase that grows by one per bend, and each point says how freely the river
+  swings, how far it is split, how much of its fall it takes in steps, and whether it builds land into the
+  sea. `meander.ts` turns that into bends. `land()` in `ground.ts` finds the nearest place on them and
+  adds sandbars inside the bends, braids, falls and the plains of deltas. Bends belong to flat land,
+  braids to steep rivers full of rubble, falls to hard steps. Waterfalls lie at the same heights
+  everywhere, so rivers that meet agree on where they are.
+- **Deltas are more rivers.** Where a large river reaches the sea, `traceRivers()` in `buildAtlas.ts` ends it
+  some way inland and adds up to five arms from there. Each builds a strip of land with an uneven
+  edge, which is there whichever river is nearest. Other mouths widen toward the sea.
+- **Every cell of the atlas lists the rivers that can shape its ground.** `findPassing()` in `passing.ts`
+  makes these lists once. Before, each grid vertex held one river and a point looked at the vertices
+  around it, so long arms of deltas ended at a ruler-straight line. `tests/rivers.test.ts` walks across
+  rivers and halves every jump of the ground until half a metre is left: a slope shrinks, a cut stays.
 - **Trees grow where the ground is painted as forest.** `trees.ts` reads the colours of the finished
   tile, so the woods seen from the air are those met on the way down. Climate picks the kind:
   broadleaf, conifer, rainforest giant, acacia or palm. Up to 90 m away on High they are models; beyond
@@ -220,7 +234,7 @@ Some decisions worth knowing before changing things:
 ## Tests and tools
 
 ```bash
-npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, mipmaps, loading order, worker pool, deleting shaders, navigation, links
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, rivers, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, mipmaps, loading order, worker pool, deleting shaders, navigation, links
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
@@ -269,9 +283,10 @@ milliseconds only):
 | --- | --- | --- | --- |
 | Ordinary ground, levels 8 and 11 | 7 ms | 7 to 8 ms | 8 ms |
 | Whole continents and regions, levels 2 to 6 | 7 to 9 ms | 7 to 10 ms | 7 to 10 ms |
-| Along a large river, levels 8 and 12 | 8 to 9 ms | 9 to 10 ms | 9 to 10 ms |
+| Along a large river, levels 8 and 12 (before rivers had bends) | 8 to 9 ms | 9 to 10 ms | 9 to 10 ms |
 
-In TypeScript the same tiles take 17 to 26 ms (measured in Node). Low Power Mode made every tile
+In Node, bends, braids and deltas made tiles along large rivers 20 to 25 % slower, and the coarsest tiles of
+all, level 2, 45 %; ordinary ground stayed the same. In TypeScript the same tiles take 17 to 26 ms (measured in Node). Low Power Mode made every tile
 about 1.6 times slower when last measured, before the ground steps moved to WebAssembly.
 
 How long a view of a new place takes to become sharp also depends on the number of workers. Mains
@@ -393,8 +408,10 @@ instead of 23.
   way down between 170 and 120 km, soft edges turn firm and small gaps can close. All low clouds are
   heaps of one kind: there are no thunderheads, no rain and no ground fog. In fast flight their
   edges are a little softer.
-- **Rivers** run in real valleys, but long reaches are straight and equally wide. No waterfalls or
-  braids. Diagonal banks can show a dotted dark line from close by.
+- **Rivers** wind, split, fall and build deltas, but there are no oxbow lakes, no mist over waterfalls, and
+  their water does not visibly flow. Every braid has the same kind of pattern. About one river stretch in
+  30 crosses an inlet or a lake that lies lower, on a dam. Diagonal banks can show steps or a dotted
+  dark line from close by.
 - **Dry hills** can still show a faint star of gullies here and there from about 200 km up.
 - **Tiles sharpen gradually.** After a long jump the middle is sharp within about a second on the
   Mac above, fade included, but the edges take up to twice as long with few workers or in large
