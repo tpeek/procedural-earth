@@ -41,6 +41,14 @@ export interface Globals {
   uCloudMap: THREE.IUniform<THREE.Texture | null>;
   uNoise: THREE.IUniform<THREE.Texture | null>;
   uBillows: THREE.IUniform<THREE.Texture | null>;
+  /** Haze near the ground, as a multiple of the clearest air. See `weather/`. */
+  uHaze: THREE.IUniform<number>;
+  uGloom: THREE.IUniform<THREE.Vector2>;
+  uWarmth: THREE.IUniform<number>;
+  uFogMap: THREE.IUniform<THREE.Texture | null>;
+  uFogX: THREE.IUniform<THREE.Vector4>;
+  uFogY: THREE.IUniform<THREE.Vector4>;
+  uFog: THREE.IUniform<THREE.Vector4>;
   /** Shadows of mountains; see `shadows.ts`. */
   uShade: THREE.IUniform<THREE.Texture | null>;
   uShadeMaps: THREE.IUniform<number>;
@@ -93,6 +101,13 @@ export function createGlobals(radius: number): Globals {
     uCloudMap: { value: null },
     uNoise: { value: null },
     uBillows: { value: null },
+    uHaze: { value: 1 },
+    uGloom: { value: new THREE.Vector2() },
+    uWarmth: { value: 15 },
+    uFogMap: { value: null },
+    uFogX: { value: new THREE.Vector4() },
+    uFogY: { value: new THREE.Vector4() },
+    uFog: { value: new THREE.Vector4() },
     uShade: { value: null },
     uShadeMaps: { value: 0 },
     uShadeStrength: { value: 1 },

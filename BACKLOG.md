@@ -1,7 +1,7 @@
 # Backlog
 
 Ordered by value for effort within each priority. Each item says where to start and what
-"done" means. Before starting, run `npm test`; after finishing, also run the six
+"done" means. Before starting, run `npm test`; after finishing, also run the
 `npm run check` modes and look at screenshots from orbit, 2,500 km, 40 km, 3 km and 30 m.
 A feature that renders is not finished until it looks right at all of them.
 
@@ -89,7 +89,10 @@ on, which holds them up. Two thirds run to the sea and could lie lower; why they
    falls, currents that show which way a river flows. *Start:*
    `meander.ts` and `land()` in `ground.ts`, with the same change in `groundWasm.ts`; for moving water,
    the water part of `src/render/terrainMaterial.ts`.
-7. **Weather at ground level.** Valley fog, rain, snowfall, haze that follows humidity.
+7. **Weather, the rest.** Haze by climate, valley fog around dawn, rain, snowfall, wet ground and fresh snow
+   are done (December 2026). Left: snow on trees and rocks, fog banks over cold sea, rainbows, storms with
+   lightning, wind that follows the weather, and arriving at places while their weather is worth seeing (with
+   item 10). *Start:* `marchMist()` in `src/render/clouds/volume.ts` and `src/render/weather/`.
 8. **Water.** Shore breakers, swell from wind direction, reflections of nearby terrain. Small: from
    low above the open sea, a straight edge between two tiles can show (6.627, 131.975 from 60 m).
 9. **Glaciers and volcanoes.** Flow bands, crevasses and moraines; lava fields and calderas.

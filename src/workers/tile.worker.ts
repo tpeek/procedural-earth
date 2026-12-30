@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { mapFog } from '../world/fogMap';
 import { makeKernel } from '../world/kernel';
 import { biomeName, LAPSE } from '../world/surface';
 import { Terrain } from '../world/terrain';
@@ -24,6 +25,9 @@ self.onmessage = (e: MessageEvent<TileRequest>) => {
       tile.position.buffer, tile.morph.buffer, tile.heights.buffer, tile.color.buffer, tile.data.buffer, tile.index.buffer,
       ...[tile.trees, tile.undergrowth].flatMap((t) => (t ? [t.place.buffer, t.look.buffer] : [])),
     ] as Transferable[]);
+  } else if (msg.type === 'fog') {
+    const result = mapFog(terrain, msg.dir);
+    self.postMessage({ type: 'fog', id: msg.id, result } satisfies TileResponse, [result.data.buffer]);
   } else {
     const s = terrain.evaluate(msg.dir[0], msg.dir[1], msg.dir[2], msg.spacing);
     const res: TileResponse = {

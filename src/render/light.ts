@@ -1,8 +1,9 @@
 /** Daylight as it reaches the ground and whatever stands on it: sun and sky after the air above
  *  and both cloud decks. Needs the snippets of the atmosphere and of the clouds. */
 import { HIGH_DECK_KM } from './clouds/shape';
+import { FOG_GLSL } from './weather/fog';
 
-export const DAYLIGHT_GLSL = /* glsl */ `
+export const DAYLIGHT_GLSL = FOG_GLSL + /* glsl */ `
 /** Optical thickness of a deck at unit direction p. */
 float cloudAbove(vec3 p, float px, int deck, int octaves) {
   vec3 q = spinY(p, deck == 0 ? uCloudSpin.xy : uCloudSpin.zw);
@@ -20,7 +21,7 @@ float underLow(float thickness) { return mix(0.16, 1.0, exp(-thickness * 0.7)); 
 float underHigh(float thickness) { return mix(0.4, 1.0, exp(-thickness * 0.6)); }
 /** Peaks rise out of the clouds and leave their shadow behind little by little. */
 float belowClouds(float low, float altKm) { return 1.0 - smoothstep(low - 0.8, low, altKm); }
-/** Share of the sun that both decks let through to a spot of px metres at altitude altKm. muS is the
+/** Share of the sun that both decks and any fog let through to a spot of px metres at altitude altKm. muS is the
  *  sine of the sun's height. */
 float cloudShade(vec3 up, float altKm, float muS, float px) {
   if (muS <= 0.0 || uCloudAmount <= 0.0) return 1.0;
@@ -28,19 +29,20 @@ float cloudShade(vec3 up, float altKm, float muS, float px) {
   float low = deckAltitude(textureLod(uCloudMap, spinY(up, uCloudSpin.xy), 1.0));
   float blur = cloudBlur(px);
   vec3 pos = up * r;
-  float left = underHigh(cloudAbove(normalize(pos + uSunDir * sunwardTo(${HIGH_DECK_KM.toFixed(1)}, altKm, r, muS)), blur * 2.0, 1, 2));
+  float left = fogShade(up, altKm, muS) * underHigh(cloudAbove(normalize(pos + uSunDir * sunwardTo(${HIGH_DECK_KM.toFixed(1)}, altKm, r, muS)), blur * 2.0, 1, 2));
   if (altKm < low) left *= mix(1.0, underLow(cloudAbove(normalize(pos + uSunDir * sunwardTo(low, altKm, r, muS)), blur * 1.5, 0, 4)), belowClouds(low, altKm));
   return left;
 }
 /** The same in two parts, for clouds with firm edges. This one changes slowly from place to place:
  *  where the sun's ray meets the low clouds and how strong they are there before single clouds are
- *  told apart, then how much those matter, by noise and by height, and what the high clouds leave. */
+ *  told apart, then how much those matter, by noise and by height, and what the high clouds and fog
+ *  leave. */
 void cloudShadeBroad(vec3 up, float altKm, float muS, float px, out vec4 place, out vec3 rest) {
   float r = uRg + altKm;
   float low = deckAltitude(textureLod(uCloudMap, spinY(up, uCloudSpin.xy), 1.0));
   float blur = cloudBlur(px);
   vec3 pos = up * r;
-  rest.z = underHigh(cloudAbove(normalize(pos + uSunDir * sunwardTo(${HIGH_DECK_KM.toFixed(1)}, altKm, r, muS)), blur * 2.0, 1, 2));
+  rest.z = fogShade(up, altKm, muS) * underHigh(cloudAbove(normalize(pos + uSunDir * sunwardTo(${HIGH_DECK_KM.toFixed(1)}, altKm, r, muS)), blur * 2.0, 1, 2));
   rest.y = belowClouds(low, altKm);
   vec3 q = spinY(normalize(pos + uSunDir * sunwardTo(low, altKm, r, muS)), uCloudSpin.xy);
   vec4 map = textureLod(uCloudMap, q, 0.0);

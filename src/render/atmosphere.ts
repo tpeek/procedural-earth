@@ -84,6 +84,10 @@ vec3 multiScatter(float h, float muS) {
 
 /** Marches in-scattered light and transmittance along a view segment. */
 const MARCH = /* glsl */ `
+/** Haze near the ground, as a multiple of the clearest air. */
+uniform float uHaze;
+/** How far clouds over the camera close out the sun, 0..1, and the height of their foot, km. */
+uniform vec2 uGloom;
 void marchAir(float h0, float mu, float muS0, float nu, float tMax, int steps, out vec3 L, out vec3 T) {
   L = vec3(0.0);
   T = vec3(1.0);
@@ -104,12 +108,13 @@ void marchAir(float h0, float mu, float muS0, float nu, float tMax, int steps, o
   if (tMax <= t0) return;
   float span = tMax - t0;
   // Inside the air, detail sits near the eye; from space it is spread evenly.
-  float bias = inside ? 1.0 + 1.0 * smoothstep(20.0, 300.0, span) : 1.0;
+  float bias = inside ? smoothstep(20.0, 300.0, span) : 0.0;
   float pR = phaseR(nu);
   float pM = phaseM(nu);
   float prev = 0.0;
   for (int i = 0; i < steps; i++) {
-    float next = pow(float(i + 1) / float(steps), bias);
+    float next = float(i + 1) / float(steps);
+    next *= mix(1.0, next, bias);
     float dt = (next - prev) * span;
     float t = t0 + (prev + next) * 0.5 * span;
     prev = next;
@@ -118,7 +123,27 @@ void marchAir(float h0, float mu, float muS0, float nu, float tMax, int steps, o
     vec3 sR, ext;
     float sM;
     airAt(h, sR, sM, ext);
-    vec3 S = (sR * pR + sM * pM) * sunTransmittance(h, muS) + (sR + sM) * multiScatter(h, muS);
+    if (uHaze > 1.0 && h < 14.0) {
+      // Steps are long next to the depth of the haze, so take its mean over each of them. k is how
+      // much the altitude changes over half a step, in heights over which haze thins by a factor e.
+      float haze = sM / MIE_S;
+      float k = abs(r0 * mu + t) / (uRg + h) * dt / 2.4;
+      if (k > 0.05) {
+        float low = exp(min(0.0, k - h / 1.2));
+        haze = (low - haze * haze / max(low, 1e-30)) / (2.0 * k);
+      }
+      haze *= uHaze - 1.0;
+      sM += MIE_S * haze;
+      ext += MIE_E * haze;
+    }
+    vec3 direct = (sR * pR + sM * pM) * sunTransmittance(h, muS);
+    vec3 S = direct + (sR + sM) * multiScatter(h, muS);
+    if (uGloom.x > 0.0 && h < uGloom.y + 0.6) {
+      // Below a closed cover the air is lit faintly and evenly.
+      float dim = uGloom.x * smoothstep(uGloom.y + 0.6, uGloom.y - 0.2, h);
+      float fade = max(0.0, 1.0 - t / 220.0);
+      S = mix(S, vec3(dot(S, vec3(0.3, 0.5, 0.2))) * vec3(0.24, 0.25, 0.265), dim * fade * fade);
+    }
     vec3 stepT = exp(-ext * dt);
     L += T * (S - S * stepT) / max(ext, vec3(1e-7));
     T *= stepT;
@@ -263,6 +288,9 @@ export class AtmosphereTables {
         minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false,
       });
     this.targets = [make(256, 64), make(32, 32), make(128, 16)];
+    // The tables hold the clearest air. Local haze only counts between the camera and what it sees.
+    globals.uHaze.value = 1;
+    globals.uGloom.value.set(0, 0);
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));

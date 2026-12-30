@@ -28,6 +28,8 @@ out vec3 vAirLight;
 out vec3 vAirClear;
 out vec4 vCloudPlace;
 out vec3 vCloudRest;
+/** How wet rain keeps the ground, 0..1, or how much snow is falling on it, 0..-1. */
+out float vWet;
 #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
 out float vFragDepth;
 #endif
@@ -42,13 +44,17 @@ void main() {
   // here looks the same as doing so for every pixel at a fraction of the cost.
   float dist = length(vRel);
   vec3 v = vRel / dist;
-  marchAir(uCamH, dot(uCamUp, v), dot(uCamUp, uSunDir), dot(v, uSunDir), dist * 0.001, uAirSteps, vAirLight, vAirClear);
+  // Over a few kilometres the air hardly changes, and most of the ground in sight is that near.
+  int steps = min(uAirSteps, 2 + int(dist * 0.0006));
+  marchAir(uCamH, dot(uCamUp, v), dot(uCamUp, uSunDir), dot(v, uSunDir), dist * 0.001, steps, vAirLight, vAirClear);
   // So do whole groups of clouds, as long as the camera is near enough.
   vCloudPlace = vec4(0.0);
   vCloudRest = vec3(0.0);
   vec3 up = normalize(vPlanet);
   float muS = dot(up, uSunDir);
   if (uCloudSolid >= 1.0 && uCloudAmount > 0.0 && muS > -0.02) cloudShadeBroad(up, max(0.0, length(vPlanet) * 0.001 - uRg), muS, dist * uPixelAngle, vCloudPlace, vCloudRest);
+  vWet = 0.0;
+  if (uCloudSolid > 0.0) vWet = uCloudSolid * uCloudAmount * rainfall(textureLod(uCloudMap, spinY(up, uCloudSpin.xy), 0.0)) * (1.0 - 2.0 * snowAt(length(vPlanet) * 0.001 - uRg));
   vUv = aUv;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * vRel, 1.0);
 #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
@@ -84,6 +90,7 @@ in vec3 vAirLight;
 in vec3 vAirClear;
 in vec4 vCloudPlace;
 in vec3 vCloudRest;
+in float vWet;
 out vec4 outColor;
 
 /** Noise at wavelength lambda metres: value in x, gradient in yzw. */
@@ -235,6 +242,18 @@ void main() {
       n = normalize(n - grit * (tilt - up * dot(tilt, up)));
       nl = dot(n, uSunDir);
     }
+    // Rain darkens the ground and stands in its hollows.
+    float puddle = 0.0;
+    if (vWet > 0.0) {
+      if (px < 0.4) puddle = vWet * smoothstep(0.1, 0.3, -detail(5.3).x - 0.5 * detail(1.7).x - 6.0 * dot(dat.xy, dat.xy)) * (1.0 - smoothstep(0.12, 0.4, px)) * smoothstep(0.2, 0.4, family) * (1.0 - smoothstep(0.86, 0.94, family));
+      albedo *= mix(1.0, 0.62, vWet * smoothstep(0.1, 0.35, family)) * (1.0 - 0.45 * puddle);
+      n = normalize(mix(n, up, 0.9 * puddle));
+      nl = dot(n, uSunDir);
+    } else if (vWet < 0.0) {
+      // Fresh snow settles where it is level, in patches at first.
+      float lies = 0.75 + 0.5 * detail(5.3).x + 0.35 * detail(1.7).x + 0.3 * detail(0.31).x;
+      albedo = mix(albedo, vec3(0.78, 0.81, 0.86), 0.85 * smoothstep(0.75, 0.2, lies + 0.9 + 1.3 * vWet - 0.6) * smoothstep(0.72, 0.9, dot(n, up)));
+    }
     // The foot of the grass lies in the shade of its blades.
     if (dist < uCover) albedo *= 1.0 - 0.5 * grassy(family) * smoothstep(0.0, 0.25, kept(dist));
     // Rough ground is brighter than Lambert at low sun, darker looking into it.
@@ -246,6 +265,12 @@ void main() {
     // Shaded faces are lit by the sunny ground around them as well as by the sky.
     vec3 bounce = albedo * 0.45 * max(0.0, muS) * sunIn * (1.0 - open);
     vec3 land = albedo / PI * (sunIn * diffuse * smoothstep(-0.02, 0.05, muS + 0.03) + (skyIn * 1.4 * open + bounce + moon * (0.4 + 0.6 * open)) * cavity);
+    if (vWet > 0.0) {
+      float nv = max(0.02, dot(n, -v));
+      float gloss = (0.02 + 0.98 * pow(1.0 - nv, 5.0)) * mix(0.16 * vWet, 0.95, puddle);
+      // Under trees their dark crowns are mirrored, not the sky.
+      land = mix(land, mix(sky, skyIn * 0.2, wood) / PI * mix(1.5, 0.8, nv), gloss);
+    }
     color += land * (1.0 - water);
   }
   if (water > 0.0) {
@@ -253,6 +278,8 @@ void main() {
     vec3 w = waves(T, B, px);
     float calm = smoothstep(0.0, 14.0, depth) * 0.75 + 0.25;
     w.xy *= calm;
+    // Drops roughen the water.
+    w.z += 0.012 * max(0.0, vWet);
     vec3 n = normalize(up - T * w.x - B * w.y);
     float nv = max(0.02, dot(n, -v));
     float F = 0.02 + 0.98 * pow(1.0 - nv, 5.0) * (1.0 / (1.0 + 9.0 * w.z));

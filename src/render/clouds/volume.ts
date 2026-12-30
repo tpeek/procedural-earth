@@ -1,11 +1,13 @@
-/** The low clouds as a volume, for a camera near or inside them. Rays walk through the layer at a
- *  fraction of the picture's resolution, stop at the ground, and are then smoothed over a few
- *  frames and laid over the full picture. */
+/** The low clouds as a volume, for a camera near or inside them, along with rain or snow below them
+ *  and fog in the valleys. Rays walk through the air at a fraction of the picture's resolution, stop
+ *  at the ground, and are then smoothed over a few frames and laid over the full picture. */
 import * as THREE from 'three';
 import { length, smoothstep, sub, type Vec3 } from '../../core/math';
 import { ATMOSPHERE_GLSL } from '../atmosphere';
 import type { Globals, ViewUniforms } from '../globals';
 import { retire } from '../retire';
+import { SHADOW_GLSL } from '../shadows';
+import { FOG_GLSL } from '../weather/fog';
 import { CLOUD_GLSL, HIGHEST_KM, LOWEST_KM } from './shape';
 
 export interface CloudSettings {
@@ -16,8 +18,9 @@ export interface CloudSettings {
   light: number;
 }
 
-/** Most steps that any setting may ask for. */
+/** Most steps that any setting may ask for, through clouds and through fog and rain. */
 const MOST_STEPS = 160;
+const MOST_MIST = 56;
 /** Weight of a new ray against all the earlier ones in the same place. */
 const FRESH = 0.25;
 /** And that for a camera at rest, where there is time to smooth out all grain. */
@@ -62,8 +65,14 @@ uniform vec2 uExtent;
 uniform vec2 uShift;
 out vec3 vRay;
 flat out vec3 vMist;
+/** Whether any rain or snow may be in sight, and the height of the clouds that it falls from, km. */
+flat out vec2 vWet;
+/** Where in the picture the ray passes, 0..1. */
+out vec2 vSpot;
 void main() {
-  vec4 v = uInvProj * vec4((position.xy + 1.0) * uExtent - 1.0 + uShift, 0.5, 1.0);
+  vec2 to = (position.xy + 1.0) * uExtent - 1.0 + uShift;
+  vSpot = to * 0.5 + 0.5;
+  vec4 v = uInvProj * vec4(to, 0.5, 1.0);
   vRay = uCamRot * (v.xyz / -v.z);
   gl_Position = vec4(position.xy, 0.5, 1.0);
   vec3 q = spinY(uCamUp, uCloudSpin.xy);
@@ -78,9 +87,17 @@ void main() {
   }
   // Seen from outside, clouds keep their edges.
   vMist = mix(vec3(0.05, 0.4, 0.2), uSight, inside);
+  vWet = vec2(0.0);
+  vec3 east = normalize(abs(q.y) < 0.99 ? vec3(q.z, 0.0, -q.x) : vec3(1.0, 0.0, 0.0));
+  vec3 north = cross(q, east);
+  for (int k = 0; k < 49; k++) {
+    vec2 o = (vec2(k % 7, k / 7) - 3.0) * 45.0 / uRg;
+    vec4 there = textureLod(uCloudMap, normalize(q + east * o.x + north * o.y), 2.0);
+    if (rainfall(there + 0.06) > 0.0) vWet = vec2(1.0, max(vWet.y, cloudBase(there) + 0.4));
+  }
 }`;
 
-const DEPTH_GLSL = /* glsl */ `
+export const DEPTH_GLSL = /* glsl */ `
 #define SKY ${SKY.toFixed(1)}
 uniform highp sampler2D uDepth;
 uniform vec2 uDepthRange;
@@ -110,19 +127,23 @@ float climb(float z) { float z2 = z * z; return FOOT + RISE * (z + z2 * z2 * z);
 float need(float z) { return climb(z) + 0.5 * (1.0 - smoothstep(0.0, 0.05, z)); }
 `;
 
-const MARCH = SHAPE + /* glsl */ `
+const MARCH = SHAPE + SHADOW_GLSL + FOG_GLSL + /* glsl */ `
 uniform float uPixelAngle;
 uniform int uCoarse;
 uniform int uSteps;
 uniform int uLightSteps;
+uniform int uMistSteps;
 uniform float uTurn;
 ${DEPTH_GLSL}
 #define LO ${LOWEST_KM.toFixed(2)}
 #define HI ${HIGHEST_KM.toFixed(2)}
 in vec3 vRay;
 flat in vec3 vMist;
+flat in vec2 vWet;
+in vec2 vSpot;
 layout(location = 0) out vec4 outCloud;
-/** Distance to where the cloud begins, to its middle, and to the ground behind it, in km. */
+/** Distance to where the cloud begins, to its middle, and to the ground behind it, in km. The last
+ *  one is the light lost per km around the camera, if that stands in fog or rain. */
 layout(location = 1) out vec4 outPlace;
 
 /** Where the ray crosses the shell at altitude h, nearer crossing first; x > y without any. */
@@ -136,6 +157,115 @@ vec2 crossings(float h, float r, float mu) {
 }
 float densityOf(float excess) { return SIGMA * smoothstep(0.0, 0.09, excess); }
 
+/** Fog in the valleys and whatever falls from the clouds, up to the ground. */
+void marchMist(vec3 v, float mu, float ground, float dither, float cone) {
+  float roof = max(uFog.x > 0.0 ? uFog.z : -1.0, vWet.x * vWet.y);
+  if (roof <= 0.0) return;
+  float r = uRg + uCamH;
+  vec2 span = crossings(roof, r, mu);
+  if (span.x > span.y || span.y <= 0.0) return;
+  float t = max(0.0, span.x);
+  float end = min(min(span.y, ground), t + 170.0);
+  if (t >= end) return;
+  vec3 eye = spinY(uCamUp, uCloudSpin.xy) * r;
+  vec3 ray = spinY(v, uCloudSpin.xy);
+  float texel = uRg * 0.5 * PI / float(textureSize(uCloudMap, 0).x);
+  float nu = dot(v, uSunDir);
+  float ahead = phaseM(nu) * 4.0 * PI;
+  float broad = 0.75 + 0.5 * nu * nu + 0.35 * max(0.0, nu);
+  float h0 = max(0.0, altitudeAt(uCamH, mu, t));
+  float muS = dot(normalize(uCamUp * r + v * t), uSunDir);
+  vec3 sun = sunTransmittance(h0 + 0.2, muS) * uSunE;
+  vec3 sky = skyIrradiance(h0, muS) * uSunE;
+  float start = t, clear = 1.0, first = -1.0, sumT = 0.0, sumW = 0.0, near = 0.0;
+  vec3 light = vec3(0.0);
+  // Through a closed cover comes grey light, a little of it, from all sides.
+  vec3 grey = vec3(dot(sky, vec3(0.25, 0.5, 0.25)) * 0.3 + dot(sun, vec3(0.3, 0.5, 0.2)) * max(0.0, muS) * 0.09) * vec3(0.97, 1.0, 1.04);
+  // Fog in the shade is pale too: light wanders in from the sunny fog and the slopes around it.
+  vec3 shade = mix(sky, vec3(dot(sky, vec3(0.25, 0.5, 0.25))) * vec3(0.95, 1.0, 1.08), 0.5) + sun * smoothstep(-0.02, 0.35, muS) * 0.07;
+  vec4 map = vec4(0.0);
+  for (int i = 0; i < ${MOST_MIST}; i++) {
+    if (i >= uMistSteps || t >= end || clear < 0.02) break;
+    float h = altitudeAt(uCamH, mu, t);
+    // How far this step may go: farther with distance, less where fog begins or ends nearby.
+    float dt = 0.025 + 0.2 * (t - start) + 0.012 * start;
+    float falling = -mu - t / r;
+    if (uFog.x > 0.0) {
+      vec2 f = fogAt(v * t);
+      float over = h - f.x - f.y;
+      dt = min(dt, over > 0.0 ? max(0.02, over / max(0.04, falling + 0.1)) : max(0.02, 0.3 * f.y / max(0.05, abs(falling))));
+    }
+    dt = min(dt, end - t);
+    float at = t + dt * (0.15 + 0.7 * dither);
+    vec3 rel = v * at;
+    h = altitudeAt(uCamH, mu, at);
+    vec3 q = normalize(eye + ray * at);
+    float px = at * cone;
+    map = textureLod(uCloudMap, q, log2(max(1.0, px / texel)));
+    float dense = 0.0;
+    vec3 S = vec3(0.0);
+    // Under thick cloud little sun is left.
+    float under = mix(1.0, 0.1, smoothstep(0.3, 0.72, lowCover(map)));
+    if (uFog.x > 0.0) {
+      vec2 f = fogAt(rel);
+      float top = f.x + f.y;
+      if (f.y > 0.001 && h < top + 0.3 * f.y) {
+        vec3 c = q * uRg;
+        float wisps = smoke(c + 5.0 * uCloudPhase, 1.7, px) + 0.6 * smoke(c.yzx + 9.0 * uCloudPhase, 0.31, px);
+        float d = uFog.x * smoothstep(-0.01, 0.07, f.y) * smoothstep(1.0, 0.45, (h - f.x) / f.y + 0.5 * wisps);
+        if (d > 0.0) {
+          float over = max(0.0, top - h) * uFog.x * 0.7;
+          float depth = over / max(0.12, muS);
+          float beam = exp(-depth) * 0.32 * min(ahead, 9.0) + exp(-0.42 * depth) * 0.62 * broad + 0.16 * broad / (1.0 + 0.3 * depth);
+          float lit = under * sunShare(rel * 1000.0, max(0.0, h - f.x) * 1000.0, px * 1000.0);
+          S += d * (sun * lit * beam * 0.2 + mix(grey, shade, under) / PI * (0.35 + 0.5 / (1.0 + 0.35 * over)));
+          dense += d;
+        }
+      }
+    }
+    float rain = vWet.x > 0.0 ? rainfall(map) : 0.0;
+    if (rain > 0.0) {
+      float foot = cloudBase(map);
+      // Curtains hang from the clouds and trail behind them.
+      vec3 c = q * uRg + vec3(0.6, 0.0, 0.35) * max(0.0, foot - h);
+      float curtains = 0.75 + 0.9 * smoke(c, 9.0, px) + 0.5 * smoke(c.yzx, 2.6, px);
+      float snow = snowAt(h);
+      float d = rain * clamp(curtains, 0.1, 1.6) * mix(0.32, 0.75, snow) * smoothstep(foot + 0.35, foot - 0.1, h);
+      S += d * (grey / PI * mix(0.8, 1.05, snow) + sun * under * 0.02 * (1.0 + min(ahead, 6.0)));
+      dense += d;
+    }
+    if (dense > 0.0) {
+      if (i == 0) near = dense;
+      if (first < 0.0) first = t;
+      float through = exp(-dense * dt);
+      float w = clear * (1.0 - through);
+      light += w * S / dense;
+      sumT += w * at;
+      sumW += w;
+      clear *= through;
+    }
+    t += dt;
+  }
+  if (sumW <= 0.004) return;
+  float alpha = min(1.0, (1.0 - clear) / 0.98);
+  light = light * alpha / sumW + vec3(0.0016, 0.0021, 0.0032) * uSunE * 0.02 * alpha;
+  // Mist right before the eye is everywhere, so it need not follow the camera's every move.
+  float middle = max(0.08, sumT / sumW);
+  vec3 L, T;
+  marchAir(uCamH, mu, dot(uCamUp, uSunDir), nu, middle, 4, L, T);
+  vec4 mist = vec4(light * T + L * uSunE * alpha, alpha);
+  // Whichever is nearer covers the other.
+  vec4 cloud = outCloud;
+  bool front = middle < outPlace.y;
+  outCloud = front ? mist + cloud * (1.0 - mist.a) : cloud + mist * (1.0 - cloud.a);
+  float share = front ? alpha / outCloud.a : 1.0 - cloud.a / outCloud.a;
+  outPlace.x = min(outPlace.x, first);
+  outPlace.y = cloud.a > 0.0 ? mix(outPlace.y, middle, clamp(share, 0.0, 1.0)) : middle;
+  outPlace.w = near;
+}
+
+void marchClouds(vec3 v, float r, float mu, float ground, float dither, float cone);
+
 void main() {
   vec3 v = normalize(vRay);
   float r = uRg + uCamH;
@@ -148,7 +278,17 @@ void main() {
   ground = ground >= SKY * 0.5 ? SKY : ground * length(vRay);
 
   outCloud = vec4(0.0);
-  outPlace = vec4(SKY, SKY, ground, 1.0);
+  outPlace = vec4(SKY, SKY, ground, 0.0);
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + uTurn);
+  float cone = uPixelAngle * float(uCoarse);
+  marchClouds(v, r, mu, ground, dither, cone);
+  // Fog can be thinner than the ground's slope across a block. Then only the ray's own spot will do,
+  // unless something else stands in front of it there.
+  float own = depthKm(ivec2(vSpot * vec2(textureSize(uDepth, 0)))) * length(vRay);
+  marchMist(v, mu, own > 0.4 * ground ? own : ground, dither, cone);
+}
+
+void marchClouds(vec3 v, float r, float mu, float ground, float dither, float cone) {
   vec2 high = crossings(HI, r, mu);
   vec2 low = crossings(LO, r, mu);
   if (high.x > high.y || high.y <= 0.0) return;
@@ -159,8 +299,6 @@ void main() {
   if (low.x <= 0.0 && low.y > t) t = low.y;
   if (t >= end) return;
 
-  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + uTurn);
-  float cone = uPixelAngle * float(uCoarse);
   float texel = uRg * 0.5 * PI / float(textureSize(uCloudMap, 0).x);
   vec3 eye = spinY(uCamUp, uCloudSpin.xy) * r;
   vec3 ray = spinY(v, uCloudSpin.xy);
@@ -192,6 +330,9 @@ void main() {
     float rising = abs(dot(q, ray));
     float px = t * cone;
     fine = max(0.045, min(t * 0.012, 0.22 / max(0.02, rising)));
+    // A ray that skims the clouds gets less careful as its steps run low. If it gave up on the way,
+    // the rain below would show through.
+    float hurry = fine * (1.0 + 4.0 * smoothstep(0.35, 0.9, float(i) / float(uSteps)));
 
     vec4 map = textureLod(uCloudMap, q, log2(max(1.0, px / texel)));
     float foot = cloudBase(map);
@@ -204,7 +345,7 @@ void main() {
     float slope = rising * RISE * (1.0 + 5.0 * z * z * z * z) / LAYER;
     float gap = z < 0.0 ? (foot - h) / max(rising, 0.02) : z > 1.0 ? (z - 1.0) * LAYER / max(rising, 0.02) : (climb(z) - most) / (0.06 + slope);
     if (gap > 0.0) {
-      last = clamp(gap * 0.9, fine, max(1.6, t * 0.05));
+      last = clamp(gap * 0.9, hurry, max(1.6, t * 0.05));
       t += last;
       continue;
     }
@@ -213,13 +354,13 @@ void main() {
     // The same question again, now that only single clouds are left to add.
     gap = (climb(z) - cover - fray * (groups + 0.7)) / (0.1 + slope);
     if (gap > 0.0) {
-      last = clamp(gap, fine * 2.0, max(1.6, t * 0.05));
+      last = clamp(gap, hurry * 2.0, max(1.6, t * 0.05));
       t += last;
       continue;
     }
     float excess = cover + fray * (groups + cloudHeaps(at + bend, px, 4)) - need(z);
     if (excess <= 0.0) {
-      last = t < hit ? fine : clamp(-excess / (0.3 + slope), fine * 2.0, max(1.0, t * 0.04));
+      last = t < hit ? fine : clamp(-excess / (0.3 + slope), hurry * 2.0, max(1.0, t * 0.04));
       t += last;
       continue;
     }
@@ -254,7 +395,10 @@ void main() {
     float beam = exp(-depth) * 0.32 * min(ahead, 9.0) + exp(-0.42 * depth) * 0.62 * broad + 0.16 * broad / (1.0 + 0.3 * depth);
     float above = max(0.0, (excess + need(z) - FOOT) / RISE - z) * LAYER;
     float roof = 1.0 / (1.0 + 1.8 * above);
-    vec3 S = sun * beam * 0.2 + sky / PI * (0.14 + 0.5 * roof);
+    // Deep below a closed cover nothing is left of the sky's blue.
+    float closed = smoothstep(0.5, 0.85, cover) * (1.0 - z);
+    vec3 glow = mix(sky, vec3(dot(sky, vec3(0.25, 0.5, 0.25)) * 0.9 + dot(sun, vec3(0.3, 0.5, 0.2)) * max(0.0, muS) * 0.12) * vec3(0.98, 1.0, 1.03), closed);
+    vec3 S = sun * beam * 0.2 + glow / PI * (0.14 + 0.5 * roof);
     // Sea and land send a little light back up to the feet.
     S += (sun * max(0.0, muS) * 0.6 + sky) * 0.05 / PI * vec3(0.9, 1.0, 1.05) * (1.0 - z);
     S += vec3(0.0016, 0.0021, 0.0032) * uSunE * 0.02;
@@ -281,7 +425,7 @@ void main() {
   vec3 L, T;
   marchAir(uCamH, mu, dot(uCamUp, uSunDir), nu, middle, 4, L, T);
   outCloud = vec4(light * T + L * uSunE * alpha, alpha);
-  outPlace = vec4(first, middle, ground, 1.0);
+  outPlace.xy = vec2(first, middle);
 }`;
 
 /** Puts the few rays of this frame in their places among those of the frames before, which are moved
@@ -370,6 +514,10 @@ ${DEPTH_GLSL}
 uniform sampler2D uScene, uCloud, uPlace;
 uniform int uCoarse;
 uniform float uAmount;
+uniform float uCamH;
+uniform vec3 uCamUp;
+uniform vec4 uFog;
+uniform vec2 uGloom;
 in vec3 vRay;
 out vec4 outColor;
 void main() {
@@ -381,6 +529,10 @@ void main() {
   f -= vec2(base);
   float here = depthKm(at);
   here = here >= SKY * 0.5 ? SKY : here * length(vRay);
+  // The most that the air up to here can hold. Blocks at the edges of leaves may remember a cloud that
+  // was seen between them.
+  float high = uCamH + max(0.0, dot(uCamUp, vRay) / length(vRay) * here);
+  float most = 1.0 - exp(-(uFog.x + 1.3 + (high > uGloom.y - 0.3 ? 11.0 : 0.0)) * here);
   vec4 ground = vec4(0.0), sky = vec4(0.0);
   float groundW = 0.0, skyW = 0.0;
   for (int k = 0; k < 4; k++) {
@@ -396,8 +548,21 @@ void main() {
     skyW += ws;
     float wg = w / (0.03 + abs(log2(here / p.z)));
     float shown = here >= p.z * 0.97 && p.x < p.z ? 1.0 : smoothstep(p.x * 0.98, 2.0 * p.y - p.x + 0.05, here);
+    // Around a camera in fog or rain, how much lies in front follows from the distance alone.
+    if (p.w > 0.0) shown = max(shown, min(1.0, (1.0 - exp(-p.w * here)) / max(c.a, 0.001)));
+    shown = min(shown, most / max(c.a, 0.001));
     ground += wg * shown * c;
     groundW += wg;
+  }
+  // Between leaves all rays nearby may have ended at the tree. Then look farther for one that did not.
+  if (scene.a < 0.9 && skyW < 0.05) {
+    for (int k = 0; k < 16; k++) {
+      float a = 0.7854 * float(k) + (k < 8 ? 0.0 : 0.39);
+      ivec2 there = clamp(base + ivec2(round(vec2(cos(a), sin(a)) * (k < 8 ? 3.0 : 7.0))), ivec2(0), size - 1);
+      float w = texelFetch(uPlace, there, 0).z >= SKY * 0.5 ? (k < 8 ? 1.0 : 0.1) : 0.0;
+      sky += w * texelFetch(uCloud, there, 0);
+      skyW += w;
+    }
   }
   // Pixels along a skyline hold both sky and ground; alpha tells how much of each.
   vec4 c = mix(sky / skyW, ground / groundW, scene.a) * uAmount;
@@ -454,13 +619,14 @@ export class CloudVolume {
       glslVersion: THREE.GLSL3, vertexShader, fragmentShader, depthTest: false, depthWrite: false,
       uniforms: { uInvProj: view.uInvProj, uCamRot: view.uCamRot, ...uniforms },
     });
-    this.march = pass(MARCH, { ...globals, ...depth, uSteps: { value: 64 }, uLightSteps: { value: 4 }, uTurn: { value: 0 }, uSight: { value: new THREE.Vector3() }, uShift: { value: new THREE.Vector2() }, uExtent: this.extent }, MARCH_VERTEX(SHAPE));
+    this.march = pass(MARCH, { ...globals, ...depth, uSteps: { value: 64 }, uLightSteps: { value: 4 }, uMistSteps: { value: 40 }, uTurn: { value: 0 }, uSight: { value: new THREE.Vector3() }, uShift: { value: new THREE.Vector2() }, uExtent: this.extent }, MARCH_VERTEX(SHAPE));
     this.settle = pass(SMOOTH, {
       uCloud: { value: this.fresh.textures[0] }, uPlace: { value: this.fresh.textures[1] }, uOldCloud: { value: null }, uOldPlace: { value: null },
       uOldViewProj: { value: new THREE.Matrix4() }, uMoved: { value: new THREE.Vector3() }, uFresh: { value: new THREE.Vector2() }, uStir: { value: 0 },
       uExtent: this.extent, uSpot: { value: new THREE.Vector2() },
     });
-    this.compose = pass(COMPOSE, { ...depth, uScene: { value: null }, uCloud: { value: null }, uPlace: { value: null }, uAmount: { value: 1 } });
+    this.compose = pass(COMPOSE, { ...depth, uScene: { value: null }, uCloud: { value: null }, uPlace: { value: null }, uAmount: { value: 1 },
+      uCamH: globals.uCamH, uCamUp: globals.uCamUp, uFog: globals.uFog, uGloom: globals.uGloom });
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.march);
     this.quad.frustumCulled = false;
     this.scene.add(this.quad);
@@ -477,6 +643,7 @@ export class CloudVolume {
     this.march.uniforms.uCoarse.value = coarse;
     this.march.uniforms.uSteps.value = Math.min(MOST_STEPS, settings.steps);
     this.march.uniforms.uLightSteps.value = settings.light;
+    this.march.uniforms.uMistSteps.value = Math.min(MOST_MIST, Math.round(14 + 0.3 * settings.steps));
     this.frames = 0;
   }
 

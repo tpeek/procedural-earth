@@ -2,12 +2,13 @@
  *  on the ground all ask here, so that they agree with each other. */
 import { NOISE_CELLS, NOISE_SIZE } from '../noiseTexture';
 import { BILLOW_CELLS, BILLOW_SIZE } from './billows';
+import { RAIN_THIN, RAINY } from './weather';
 
 /** Altitude of the high clouds, km. */
 export const HIGH_DECK_KM = 10.5;
 /** Foot of the low clouds over the sea, and how closely it follows the height of the land. */
-const BASE_KM = 1.3;
-const FOLLOW = 0.85;
+export const BASE_KM = 1.3;
+export const FOLLOW = 0.85;
 /** Room for the low clouds from foot to top, km. */
 export const LAYER_KM = 4.2;
 /** Nothing of the low clouds lies outside these altitudes, km. */
@@ -38,7 +39,10 @@ float cloudBase(vec4 map) { return ${float(BASE_KM)} + ${float(FOLLOW * 6)} * ma
 /** Where to draw the low clouds as a flat sheet, km: from afar above all but the highest peaks, which
  *  would cut holes into it, and from nearby where most of the volume is. */
 float deckAltitude(vec4 map) { return cloudBase(map) + mix(0.8, 0.22, uCloudSolid) * LAYER; }
-float lowCover(vec4 map) { return map.r - uCloudThin * (0.35 + 0.65 * smoothstep(0.35, 1.0, map.r)); }
+/** How hard it rains or snows below the thickest of the low clouds, 0..1. */
+float rainfall(vec4 map) { return smoothstep(${RAINY[0].toFixed(2)}, ${RAINY[1].toFixed(2)}, map.r); }
+/** Clouds that bring rain are thinned less: enough for lumpy tops, too little for holes. */
+float lowCover(vec4 map) { return map.r - uCloudThin * (0.35 + 0.65 * smoothstep(0.35, 1.0, map.r)) * (1.0 - ${(1 - RAIN_THIN).toFixed(2)} * rainfall(map)); }
 /** How strongly noise tells. It eats into thin cover and billows thick cover, so edges fray. */
 float frayOf(float cover, float cells) { return (0.16 + 1.1 * cover * (1.0 - cover)) * mix(0.7, 1.25, cells); }
 /** Noise at a wavelength of lambda km, faded out where a pixel of px km cannot show it. */

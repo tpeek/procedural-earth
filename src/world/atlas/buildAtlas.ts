@@ -6,6 +6,7 @@ import { subSeed } from '../../core/rng';
 import type { WorldConfig } from '../config';
 import { BEND, C, chance, course, DROP } from '../meander';
 import { fbm } from '../noise';
+import { CLIMATE } from '../weather';
 import { buildClimate, evaporation, humidityIndex } from './climate';
 import { CubeGrid } from './grid';
 import { CH, CHANNELS, KNOT, NO_LAKE, RIVER_POINTS, RIVER_STRIDE, type Atlas, type PoiKind, type PointOfInterest } from './format';
@@ -584,7 +585,7 @@ function buildClimateMap(
 ): { data: Uint8Array; width: number; height: number } {
   const width = 512;
   const height = 256;
-  const sum = new Float32Array(width * height * 3);
+  const sum = new Float32Array(width * height * 4);
   const cnt = new Float32Array(width * height);
   // Many vertices lie exactly on a pixel boundary. The nudge sends them all the same way.
   const nudge = 1e-6;
@@ -594,9 +595,10 @@ function buildClimateMap(
     const u = Math.min(width - 1, Math.floor((lon / (2 * Math.PI) + 0.5) * width + nudge));
     const v = Math.min(height - 1, Math.floor((asin(clamp(y, -1, 1)) / Math.PI + 0.5) * height + nudge));
     const o = v * width + u;
-    sum[o * 3] += saturate(climate.precipitation[c] / 2.5);
-    sum[o * 3 + 1] += smoothstep(-60, 60, z[c]);
-    sum[o * 3 + 2] += saturate(Math.max(0, z[c]) / 6000);
+    sum[o * 4] += saturate(climate.precipitation[c] / CLIMATE.rain);
+    sum[o * 4 + 1] += smoothstep(-60, 60, z[c]);
+    sum[o * 4 + 2] += saturate(Math.max(0, z[c]) / 6000);
+    sum[o * 4 + 3] += saturate((climate.temperature[c] - CLIMATE.coldest) / CLIMATE.span);
     cnt[o]++;
   }
   const data = new Uint8Array(width * height * 4);
@@ -611,10 +613,7 @@ function buildClimateMap(
         src = cnt[left] ? left : cnt[right] ? right : src;
       }
       const w = Math.max(1, cnt[src]);
-      data[o * 4] = Math.round((255 * sum[src * 3]) / w);
-      data[o * 4 + 1] = Math.round((255 * sum[src * 3 + 1]) / w);
-      data[o * 4 + 2] = Math.round((255 * sum[src * 3 + 2]) / w);
-      data[o * 4 + 3] = 255;
+      for (let k = 0; k < 4; k++) data[o * 4 + k] = Math.round((255 * sum[src * 4 + k]) / w);
     }
   }
   return { data, width, height };

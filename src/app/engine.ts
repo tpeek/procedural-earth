@@ -13,6 +13,7 @@ import { UNDERGROWTH } from '../render/cover/undergrowthModels';
 import { PlantArt } from '../render/trees/forest';
 import type { PlantKinds } from '../render/trees/plantKinds';
 import { TREES } from '../render/trees/treeModels';
+import { Drops } from '../render/weather/drops';
 import type { TileNode, ViewPoint } from '../terrain/quadtree';
 import { generateAtlas } from '../workers/worldService';
 import type { Progress } from '../world/atlas/buildAtlas';
@@ -55,6 +56,7 @@ export class Engine {
   private readonly camera = new THREE.PerspectiveCamera(38, 1, NEAR, FAR);
   readonly post: PostProcess;
   readonly volume: CloudVolume;
+  private readonly drops: Drops;
   private readonly art: { [K in keyof Flora]: PlantArt | null } = { trees: null, undergrowth: null };
   private last = 0;
   private generation = 0;
@@ -85,6 +87,7 @@ export class Engine {
     this.globals.uNoise.value = createNoiseTexture();
     this.globals.uBillows.value = createBillowTexture();
     this.volume = new CloudVolume(this.globals, this.view);
+    this.drops = new Drops(this.globals, this.view);
     this.camera.matrixAutoUpdate = false;
     this.camera.matrixWorldAutoUpdate = false;
     this.resize();
@@ -153,6 +156,7 @@ export class Engine {
     const height = Math.max(2, Math.round(h * this.pixelRatio));
     this.renderer.setSize(width, height, false);
     this.post.setSize(width, height, samplesFor(q.msaa, density));
+    this.drops.count = q.drops;
     // About as large to the eye on a dense screen as on others, which saves many rays there.
     this.volume.setSize(width, height, { ...q.clouds, coarse: Math.max(q.clouds.coarse, Math.min(3, Math.round(q.clouds.coarse * this.pixelRatio))) });
   }
@@ -237,6 +241,7 @@ export class Engine {
     // The volume appears in front of the sheet before that goes, or the ground would show through.
     const near = this.cloudFade * smoothstep(1.7e5, 1.2e5, altitude);
     g.uCloudSolid.value = smoothstep(1.7e5, 1.2e5, altitude);
+    world.weather.update(eye, altitude, sun, dt);
     world.clouds.update(altitude / 1000, this.cloudFade > 0, smoothstep(9e4, 1.2e5, altitude), near > 0);
 
     const a = -(this.clock.hours / 24) * 2 * Math.PI;
@@ -272,6 +277,7 @@ export class Engine {
     this.renderer.render(world.scene, cam);
     if (clouded) {
       this.volume.render(this.renderer, picture, eye, nav.state.range, cam, near, dt);
+      this.drops.render(this.renderer, this.volume.target, picture.depthTexture, cam, eye, altitude - ground, dt);
       if (world.clouds.over.visible) {
         this.renderer.autoClear = false;
         this.renderer.render(world.clouds.over, cam);

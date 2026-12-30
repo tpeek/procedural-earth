@@ -106,7 +106,7 @@ export class Interface {
         <div class="field"><label for="i-quality">Rendering quality</label>
           <select id="i-quality">${Object.entries(QUALITY).map(([k, q]) => `<option value="${k}">${q.label}</option>`).join('')}</select></div>
         <label class="check">Lower resolution when slow<input type="checkbox" id="i-adaptive" checked /></label>
-        <label class="check">Clouds<input type="checkbox" id="i-clouds" checked /></label>
+        <label class="check">Clouds and weather<input type="checkbox" id="i-clouds" checked /></label>
         <label class="check">Arrive in daylight<input type="checkbox" id="i-daylight" checked /></label>
         <hr />
         ${list(matchMedia('(any-pointer: fine)').matches ? [...GESTURES, ...KEYS] : GESTURES)}

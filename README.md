@@ -96,6 +96,7 @@ seed ─▶ atlas worker ─▶ Atlas ─▶ tile workers ─▶ TileData ─▶
 | `src/workers` | Worker entry points and their message types |
 | `src/render` | Materials, atmosphere, stars, exposure |
 | `src/render/clouds` | The weather map, the shape of clouds, and drawing them as sheets from afar and as a volume from close by |
+| `src/render/weather` | Haze, fog in the valleys, and raindrops and snowflakes around the camera |
 | `src/render/trees` | Models of five kinds of tree, pictures of them, and drawing the woods |
 | `src/render/cover` | What covers the ground near the eye: grass, stones, and the models of shrubs, ferns and rocks |
 | `src/nav` | Camera, input, flights, discovery mode |
@@ -133,6 +134,22 @@ Some decisions worth knowing before changing things:
   mistakes show as trails, or as cloud in front of branches. `npm run check -- clouds` looks for both.
 - **Clouds part.** A camera that comes to rest inside a cloud would see nothing, so the cloud thins out
   up to the place it looks at, within two and a half seconds.
+- **It rains where the clouds are thick.** The weather map decides, so rain moves with its clouds and lies
+  where one saw them from orbit. `rainfall()` and `lowCover()` exist twice, in `shape.ts` for the shaders
+  and in `clouds/weather.ts` for the page, which reads a small copy of the map (`CoverMap`) to grey the air
+  below a closed cover and to name the weather in the readout. Temperature turns rain into snow.
+- **Fog lies in valleys, and where those are is worked out from the ground.** Near the ground the page asks a
+  worker for a map of 96 × 96 km (`fogMap.ts`, about 50 ms): the height of the valley floors, and how deep fog
+  fills them. Both depend on the place only, so a valley looks the same from wherever the map was made.
+  `fogHour()` in `world/weather.ts` lets fog gather at night and lift in the morning.
+- **Fog and distant rain are part of the cloud pass.** `marchMist()` in `volume.ts` follows the same rays below
+  the clouds. A block of pixels shares one ray, so at the edge of a leaf `COMPOSE` limits what may lie in
+  front of a pixel to what the air up to there can hold. Without that, bits of sky stuck to the leaves.
+  Drops and flakes near the eye are drawn one by one in `drops.ts`, in a box that repeats.
+- **Haze follows the climate.** `haziness()` gives up to 22 times the clearest air over rainforest and
+  hardly any over desert. The tables of the atmosphere know only clear air; `marchAir()` adds the haze
+  between the eye and what it sees, and it fades out between 20 and 220 km up. Ground nearby takes fewer
+  steps through the air than ground far away, which paid for half of the cost.
 - **No cracks or pops.** Shared edges are sampled at bit-identical points. Each tile also
   carries its parent's shape and texture and blends toward them with distance. A parent
   stays on screen until all of its visible children are ready.
@@ -234,13 +251,14 @@ Some decisions worth knowing before changing things:
 ## Tests and tools
 
 ```bash
-npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, rivers, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, mipmaps, loading order, worker pool, deleting shaders, navigation, links
+npm test                       # generation, exact functions, WebAssembly against TypeScript, tile edges, dry hills, valleys, rivers, trees, undergrowth, grass, shadows, lakes and salt flats, cloud noise, climate, hours and places of fog, mipmaps, loading order, worker pool, deleting shaders, navigation, links
 npm run check -- ui            # real browser: every control, links, a new seed, a busy graphics chip
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
 npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees
 npm run check -- plants        # grass, stones and shrubs where they belong, moving in the wind, without piling up memory
 npm run check -- clouds        # near clouds match far ones, stay behind trees, leave no trails, part around a resting camera
+npm run check -- weather       # fog at dawn and not at noon, haze by climate, rain and snow under thick cloud only
 npm run check -- soak          # accelerated discovery; watches memory and clearance
 npm run check -- touch         # real multi-touch events on a phone-sized page (Chrome only)
 npm run same-world             # is it the same planet in three browsers, in WebAssembly and in TypeScript?
@@ -394,6 +412,21 @@ With the governor on, as visitors have it, both versions ran at 59 to 60 frames 
 three views, and at 46 to 60 on a high-density screen. In Low Power Mode the first view takes 26 ms
 instead of 23.
 
+Weather makes a frame 1 to 3.5 ms longer in Low Power Mode. Whole frames, the version before it against
+this one, in turns (Chrome, High, 1280 × 800, on battery in Low Power Mode, other programs running):
+
+| View | Before | With weather |
+| --- | --- | --- |
+| Orbit, no weather to see | 13.8 ms | 14.9 ms |
+| Mountain valley at eye level | 25.9 ms | 27.2 ms |
+| Just above thick fog | 29.8 ms | 32.2 ms |
+| Valley full of fog, 3.7 km up | 23.6 ms | 27.1 ms |
+| Rainforest in the rain | 31.1 ms | 33.4 ms |
+| Tundra in falling snow | 23.4 ms | 25.9 ms |
+
+At eye level neither version reaches 60 frames a second at full resolution in that mode, so
+`npm run check -- frames` can fail there. Mains power has not been measured.
+
 ## Current limitations
 
 - **Plants repeat.** Every kind of tree, shrub and rock has two shapes, turned, stretched and scaled.
@@ -406,8 +439,11 @@ instead of 23.
   darkens the floor of a forest instead. Neither trees nor mountains throw shadows on clouds or haze.
 - **Clouds** have depth below about 170 km. The high veils stay a thin sheet at every height. On the
   way down between 170 and 120 km, soft edges turn firm and small gaps can close. All low clouds are
-  heaps of one kind: there are no thunderheads, no rain and no ground fog. In fast flight their
-  edges are a little softer.
+  heaps of one kind, without thunderheads. In fast flight their edges are a little softer.
+- **Weather** is a matter of place and hour: rain falls below every thick cloud and nowhere else, without
+  thunder, wind or a front passing. Fog lies only in valleys; there is none over the sea. Rain and fog in
+  sight reach 170 km at most. Wet ground, puddles and fresh snow appear and vanish with the cloud above,
+  and snow settles on the ground but not on trees, grass or rocks. Rivers and lakes do not freeze or swell.
 - **Rivers** wind, split, fall and build deltas, but there are no oxbow lakes, no mist over waterfalls, and
   their water does not visibly flow. Every braid has the same kind of pattern. About one river stretch in
   30 crosses an inlet or a lake that lies lower, on a dam. Diagonal banks can show steps or a dotted

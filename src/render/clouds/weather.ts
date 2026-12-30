@@ -2,6 +2,7 @@
  *  R is the cover of the low clouds, G that of the high ones, B how far the low clouds break into
  *  cells, and A the height of the land below, smoothed over some 80 km. */
 import * as THREE from 'three';
+import { smoothstep, type Vec3 } from '../../core/math';
 import { Rng, subSeed } from '../../core/rng';
 import type { Atlas } from '../../world/atlas/format';
 import { retire } from '../retire';
@@ -182,3 +183,54 @@ export function bakeCloudMap(renderer: THREE.WebGLRenderer, atlas: Atlas, size: 
   climate.dispose();
   return target;
 }
+
+/** Texels along a side of each face in the copy that the page keeps. */
+const COPY = 128;
+
+/** The weather map as far as the page itself needs it: how much low cloud there is over a place. */
+export class CoverMap {
+  /** @param faces RGBA of each face of the cube, in the order and orientation of WebGL */
+  constructor(private readonly faces: readonly Uint8Array[], private readonly size: number) {}
+
+  /** Null where the browser does not let the page read what the graphics chip has drawn. */
+  static read(renderer: THREE.WebGLRenderer, atlas: Atlas): CoverMap | null {
+    const target = bakeCloudMap(renderer, atlas, COPY);
+    const faces = Array.from({ length: 6 }, (_, face) => {
+      const texels = new Uint8Array(COPY * COPY * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, COPY, COPY, texels, face);
+      return texels;
+    });
+    target.dispose();
+    // No planet is without any cloud.
+    return faces.some((f) => f.some((v, i) => i % 4 === 0 && v > 0)) ? new CoverMap(faces, COPY) : null;
+  }
+
+  /** Cover of the low clouds, 0..1, and height of the land below, 0..1, at a unit vector that has been
+   *  turned with the weather. */
+  at([x, y, z]: Vec3): { cover: number; land: number } {
+    const [ax, ay, az] = [Math.abs(x), Math.abs(y), Math.abs(z)];
+    const [face, s, t, m] = ax >= ay && ax >= az ? (x > 0 ? [0, -z, -y, ax] : [1, z, -y, ax])
+      : ay >= az ? (y > 0 ? [2, x, z, ay] : [3, x, -z, ay])
+      : z > 0 ? [4, x, -y, az] : [5, -x, -y, az];
+    const n = this.size;
+    const u = Math.min(n - 1.001, Math.max(0, (s / m * 0.5 + 0.5) * n - 0.5));
+    const v = Math.min(n - 1.001, Math.max(0, (t / m * 0.5 + 0.5) * n - 0.5));
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const read = (channel: number) => {
+      const px = (a: number, b: number) => this.faces[face][(b * n + a) * 4 + channel] / 255;
+      return (px(i, j) * (1 - u + i) + px(i + 1, j) * (u - i)) * (1 - v + j) + (px(i, j + 1) * (1 - u + i) + px(i + 1, j + 1) * (u - i)) * (v - j);
+    };
+    return { cover: read(0), land: read(3) };
+  }
+}
+
+/** Cover from which on it rains, and that where it pours. */
+export const RAINY = [0.7, 0.93] as const;
+/** How much of the thinning near the ground is left where it pours. */
+export const RAIN_THIN = 0.5;
+/** The same as `rainfall` in `shape.ts`. */
+export const rainfall = (cover: number): number => smoothstep(RAINY[0], RAINY[1], cover);
+/** The same as `lowCover` in `shape.ts`. */
+export const lowCover = (cover: number, thin: number): number =>
+  cover - thin * (0.35 + 0.65 * smoothstep(0.35, 1, cover)) * (1 - (1 - RAIN_THIN) * rainfall(cover));
