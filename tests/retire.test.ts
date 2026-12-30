@@ -8,8 +8,8 @@ class Chip {
   markers: { passed: boolean }[] = [];
   lost = false;
   isContextLost = () => this.lost;
+  /** Chrome hands out markers even when the chip is gone, and never says that one was passed. */
   fenceSync = () => {
-    if (this.lost) return null;
     const m = { passed: false };
     this.markers.push(m);
     return m;
@@ -83,5 +83,6 @@ describe('deleting shaders', () => {
     clear(1);
     expect(a.dispose).toHaveBeenCalledTimes(1);
     expect(b.dispose).toHaveBeenCalledTimes(1);
+    expect(chip.markers).toHaveLength(0);
   });
 });

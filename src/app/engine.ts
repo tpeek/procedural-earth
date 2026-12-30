@@ -19,6 +19,7 @@ import { WAVES_LOST } from '../render/water/waves';
 import type { TileNode, ViewPoint } from '../terrain/quadtree';
 import { generateAtlas } from '../workers/worldService';
 import type { Progress } from '../world/atlas/buildAtlas';
+import type { Atlas } from '../world/atlas/format';
 import { EARTHLIKE, makeWorld } from '../world/config';
 import { TREE_LEVEL } from '../world/trees';
 import { UNDERGROWTH_LEVEL } from '../world/undergrowth';
@@ -48,6 +49,10 @@ export class Engine {
   pixelRatio = 1;
   /** Runs every frame before rendering. */
   onFrame: (dt: number) => void = () => {};
+  /** The browser took the graphics chip away. There is no world until it gives it back. */
+  onLost: () => void = () => {};
+  /** The chip is back, and so is the world that was shown, unless another one is on its way. */
+  onRestored: () => void = () => {};
   private readonly globals = createGlobals(EARTHLIKE.radius);
   private readonly view: ViewUniforms = {
     uInvProj: { value: new THREE.Matrix4() },
@@ -56,14 +61,24 @@ export class Engine {
     uLogFC: { value: 2 / (Math.log(FAR + 1) / Math.LN2) },
   };
   private readonly camera = new THREE.PerspectiveCamera(38, 1, NEAR, FAR);
-  readonly post: PostProcess;
-  readonly volume: CloudVolume;
-  private readonly drops: Drops;
-  private readonly mirror: Mirror;
+  post!: PostProcess;
+  volume!: CloudVolume;
+  private drops!: Drops;
+  private mirror!: Mirror;
   private readonly art: { [K in keyof Flora]: PlantArt | null } = { trees: null, undergrowth: null };
   private last = 0;
+  /** Of the screen, when the picture was last sized for it. */
+  private density = 0;
   private generation = 0;
   private running = false;
+  /** Whether a world is being made. */
+  private opening = false;
+  /** What to rebuild once the graphics chip is back. */
+  private parked: { atlas: Atlas; camera: CameraState } | null = null;
+  private lost = false;
+  /** Settles when the graphics chip is there. */
+  private chip: Promise<void> = Promise.resolve();
+  private found: () => void = () => {};
   private meterGain = 1;
   private readonly around: TileNode[] = [];
   private readonly beside: TileNode[] = [];
@@ -86,16 +101,67 @@ export class Engine {
     this.renderer.autoClear = true;
     this.renderer.setClearColor(0x000000, 1);
     this.renderer.info.autoReset = false;
-    this.post = new PostProcess();
     this.globals.uNoise.value = createNoiseTexture();
     this.globals.uBillows.value = createBillowTexture();
-    this.volume = new CloudVolume(this.globals, this.view);
-    this.drops = new Drops(this.globals, this.view);
-    this.mirror = new Mirror(this.globals, this.view);
+    this.equip();
     this.camera.matrixAutoUpdate = false;
     this.camera.matrixWorldAutoUpdate = false;
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
+    // After those of three.js, which asks for the chip back and then starts afresh.
+    canvas.addEventListener('webglcontextlost', () => this.lose());
+    canvas.addEventListener('webglcontextrestored', () => this.recover());
+  }
+
+  /** Makes everything drawn with that outlives a world. */
+  private equip(): void {
+    this.post = new PostProcess();
+    this.volume = new CloudVolume(this.globals, this.view);
+    this.drops = new Drops(this.globals, this.view);
+    this.mirror = new Mirror(this.globals, this.view);
+  }
+
+  /** Browsers take the graphics chip away from a page, above all on phones while it is in the
+   *  background, and all that was on it is gone. Freed right here, while no call reaches the chip,
+   *  nothing is left that would later name things the chip no longer knows. */
+  private lose(): void {
+    if (this.lost) return;
+    this.lost = true;
+    this.chip = new Promise((done) => (this.found = done));
+    if (this.world) {
+      if (!this.opening) this.parked = { atlas: this.world.atlas, camera: { ...this.world.nav.state } };
+      this.world.dispose();
+      this.world = null;
+    }
+    for (const name of ['trees', 'undergrowth'] as const) {
+      this.art[name]?.dispose();
+      this.art[name] = null;
+    }
+    for (const part of [this.post, this.volume, this.drops, this.mirror]) part.dispose();
+    // Their numbers stay in memory and are sent again.
+    this.globals.uNoise.value?.dispose();
+    this.globals.uBillows.value?.dispose();
+    clearRetired(this.renderer.getContext() as WebGL2RenderingContext, performance.now());
+    this.onLost();
+  }
+
+  private recover(): void {
+    if (!this.lost) return;
+    this.lost = false;
+    this.equip();
+    const { parked } = this;
+    this.parked = null;
+    if (parked) this.show(parked.atlas, parked.camera);
+    this.resize();
+    this.found();
+    this.onRestored();
+  }
+
+  private show(atlas: Atlas, camera: CameraState): World {
+    const old = this.world;
+    this.world = new World(atlas, this.renderer, this.globals, this.view, QUALITY[this.quality], camera, this.flora());
+    old?.dispose();
+    return this.world;
   }
 
   get nav(): Navigator | null {
@@ -105,14 +171,17 @@ export class Engine {
   /** Builds a planet. Later calls supersede earlier ones still in progress. */
   async load(seed: string, camera: CameraState, onProgress: Progress): Promise<World | null> {
     const ticket = ++this.generation;
-    const atlas = await generateAtlas(makeWorld(seed), (f, s) => {
-      if (ticket === this.generation) onProgress(f, s);
-    });
-    if (ticket !== this.generation) return null;
-    const old = this.world;
-    this.world = new World(atlas, this.renderer, this.globals, this.view, QUALITY[this.quality], camera, this.flora());
-    old?.dispose();
-    return this.world;
+    this.opening = true;
+    this.parked = null;
+    try {
+      const atlas = await generateAtlas(makeWorld(seed), (f, s) => {
+        if (ticket === this.generation) onProgress(f, s);
+      });
+      await this.chip;
+      return ticket === this.generation ? this.show(atlas, camera) : null;
+    } finally {
+      if (ticket === this.generation) this.opening = false;
+    }
   }
 
   /** Rebuilds tiles at a new quality without regenerating geography. */
@@ -120,12 +189,8 @@ export class Engine {
     if (level === this.quality) return;
     this.quality = level;
     this.governor.renderScale = this.governor.detailScale = 1;
-    const old = this.world;
-    if (old) {
-      const camera = { ...old.nav.state };
-      this.world = new World(old.atlas, this.renderer, this.globals, this.view, QUALITY[level], camera, this.flora());
-      old.dispose();
-    }
+    if (this.lost) return;
+    if (this.world) this.show(this.world.atlas, { ...this.world.nav.state });
     this.resize();
   }
 
@@ -149,6 +214,8 @@ export class Engine {
   }
 
   resize(): void {
+    this.density = window.devicePixelRatio;
+    if (this.lost) return;
     const w = Math.max(2, this.canvas.clientWidth);
     const h = Math.max(2, this.canvas.clientHeight);
     const q = QUALITY[this.quality];
@@ -192,7 +259,8 @@ export class Engine {
     this.last = now;
     const dt = Math.min(0.1, ms / 1000);
     if (!this.world) this.governor.observeIdle(ms);
-    else if (this.governor.tick(ms)) this.resize();
+    // The density alone changes when the window moves to another screen, which no event tells.
+    else if (this.governor.tick(ms) || window.devicePixelRatio !== this.density) this.resize();
     this.step(dt);
   }
 

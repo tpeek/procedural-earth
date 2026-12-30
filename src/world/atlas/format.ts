@@ -46,6 +46,10 @@ export interface PointOfInterest {
   kind: PoiKind;
   dir: Vec3;
   score: number;
+  /** Of a small island, the radius of a circle with the same area, in metres. */
+  size?: number;
+  /** On the shore of a lake, the way across the water, in radians clockwise from north. */
+  facing?: number;
 }
 
 export interface Atlas {

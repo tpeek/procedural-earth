@@ -281,11 +281,13 @@ void main() {
   outPlace = vec4(SKY, SKY, ground, 0.0);
   float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + uTurn);
   float cone = uPixelAngle * float(uCoarse);
-  marchClouds(v, r, mu, ground, dither, cone);
-  // Fog can be thinner than the ground's slope across a block. Then only the ray's own spot will do,
-  // unless something else stands in front of it there.
+  // Fog can be thinner than the ground's slope across a block, and the edge of a cloud is often the
+  // line where it meets a slope. If all rays of a block ended at the same distance, that line would
+  // climb in steps. So each one ends at its own spot, unless something else stands in front of it there.
   float own = depthKm(ivec2(vSpot * vec2(textureSize(uDepth, 0)))) * length(vRay);
-  marchMist(v, mu, own > 0.4 * ground ? own : ground, dither, cone);
+  float end = own > 0.4 * ground ? own : ground;
+  marchClouds(v, r, mu, end, dither, cone);
+  marchMist(v, mu, end, dither, cone);
 }
 
 void marchClouds(vec3 v, float r, float mu, float ground, float dither, float cone) {

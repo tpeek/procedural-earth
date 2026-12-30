@@ -1,6 +1,7 @@
 /** The overlay: readouts, controls and settings. Emits intents, holds no world state. */
 import { ICONS } from './icons';
 import { QUALITY, type QualityLevel } from '../app/quality';
+import { clipName, LONGEST_NAME } from '../app/urlState';
 
 export interface UiHandlers {
   zoom(direction: 1 | -1): void;
@@ -98,9 +99,9 @@ export class Interface {
       <section class="panel chrome" id="settings" aria-label="Settings" hidden>
         <header><h2>Settings</h2><button type="button" id="b-close" aria-label="Close settings">${ICONS.close}</button></header>
         <form class="field" id="f-seed"><label for="i-seed">World seed</label>
-          <div class="row"><input type="text" id="i-seed" maxlength="64" autocomplete="off" spellcheck="false" /><button class="action" type="submit">Create world</button></div>
+          <div class="row"><input type="text" id="i-seed" maxlength="${LONGEST_NAME}" autocomplete="off" spellcheck="false" /><button class="action" type="submit">Create world</button></div>
         </form>
-        <div class="field"><label for="i-time">Local time<output id="o-time"></output></label><input type="range" id="i-time" min="0" max="24" step="0.05" /></div>
+        <div class="field"><label for="i-time">Local time<output id="o-time"></output></label><input type="range" id="i-time" min="0" max="23.95" step="0.05" /></div>
         <div class="field"><label for="i-rate">Passage of time</label>
           <select id="i-rate"><option value="0">Paused</option><option value="1">Real time</option><option value="30" selected>30× faster</option><option value="300">300× faster</option><option value="3000">3,000× faster</option></select></div>
         <div class="field"><label for="i-quality">Rendering quality</label>
@@ -139,13 +140,13 @@ export class Interface {
     if (!document.fullscreenEnabled) this.$('#b-full').remove();
     this.$('#f-seed').addEventListener('submit', (e) => {
       e.preventDefault();
-      const v = this.$<HTMLInputElement>('#i-seed').value.trim();
+      const v = clipName(this.$<HTMLInputElement>('#i-seed').value.trim());
       if (v) on.newWorld(v);
     });
     const time = this.$<HTMLInputElement>('#i-time');
     time.addEventListener('input', () => {
       this.draggingTime = true;
-      on.localTime(Number(time.value) % 24);
+      on.localTime(Number(time.value));
     });
     time.addEventListener('change', () => (this.draggingTime = false));
     this.$('#i-rate').addEventListener('change', (e) => on.timeRate(Number((e.target as HTMLSelectElement).value)));
@@ -155,7 +156,8 @@ export class Interface {
     check('#i-clouds', on.clouds);
     check('#i-daylight', on.daylight);
     check('#i-adaptive', on.adaptive);
-    root.addEventListener('keydown', (e) => {
+    // Wherever the focus is: a click on the globe takes it away from here.
+    window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') this.toggleSettings(false);
     });
   }

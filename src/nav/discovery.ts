@@ -1,5 +1,5 @@
 /** Ambient exploration: drift in orbit, pick somewhere interesting, visit, return. */
-import { dirToLatLon, latLonToDir } from '../core/geo';
+import { dirToLatLon, latLonToDir, wrapAngle } from '../core/geo';
 import { angleBetween, clamp } from '../core/math';
 import type { PoiKind, PointOfInterest } from '../world/atlas/format';
 import { ORBIT_RANGE, type CameraState } from './cameraModel';
@@ -24,6 +24,12 @@ const FRAMING: Record<PoiKind, Framing> = {
   forest: { range: [6_000, 24_000], tilt: [58, 72] },
 };
 
+/** A small island is seen from this many times its own size, but from no nearer than CLOSE metres. */
+const ISLAND: [number, number] = [2.5, 5];
+const CLOSE = 2_500;
+/** How far a view over a lake may turn from the way straight across, in radians. */
+const ASIDE = 0.9;
+
 const RAD = Math.PI / 180;
 const pick = (r: [number, number], t: number) => r[0] + (r[1] - r[0]) * t;
 
@@ -31,11 +37,14 @@ const pick = (r: [number, number], t: number) => r[0] + (r[1] - r[0]) * t;
 export function frameDestination(poi: PointOfInterest, rnd: () => number): CameraState {
   const { lat, lon } = dirToLatLon(poi.dir);
   const f = FRAMING[poi.kind];
+  const turn = rnd() * 2 - 1;
+  const tilt = pick(f.tilt, rnd()) * RAD;
+  const far = rnd();
+  const range = f.range[0] * Math.pow(f.range[1] / f.range[0], far);
   return {
-    lat: clamp(lat, -1.5, 1.5), lon,
-    heading: (rnd() * 2 - 1) * Math.PI,
-    tilt: pick(f.tilt, rnd()) * RAD,
-    range: f.range[0] * Math.pow(f.range[1] / f.range[0], rnd()),
+    lat: clamp(lat, -1.5, 1.5), lon, tilt,
+    heading: poi.facing === undefined ? turn * Math.PI : wrapAngle(poi.facing + turn * ASIDE),
+    range: poi.size === undefined ? range : Math.max(CLOSE, Math.min(range, poi.size * pick(ISLAND, far))),
   };
 }
 
