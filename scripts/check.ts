@@ -598,6 +598,55 @@ if (mode === 'ui') {
 }
 
 if (mode === 'shadows') {
+  // Long flights, as on a tour. From high up mountains darken next to nothing, so whatever the
+  // shadows change there is wrong.
+  const flights: string[] = [];
+  let falsely = 0;
+  for (const [name, far, orbit] of [['75°', 75, false], ['120°', 120, false], ['170°', 170, false], ['100° by way of orbit', 100, true]] as const) {
+    await goTo(page, { seed: 'meridian', lat: 10, lon: 82, range: 40_000, tilt: 60, local: 10 }, 60_000);
+    const most = await page.evaluate(async ([far, orbit]) => {
+      const e = window.__earth!.engine;
+      const nav = e.nav!;
+      const { shadows } = e.world!;
+      const gl = e.renderer.getContext();
+      const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+      const look = () => {
+        e.step(0);
+        const px = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        return px;
+      };
+      e.renderer.setAnimationLoop(null);
+      const fly = async (to: Parameters<typeof nav.flyTo>[0], pace: number, watch: boolean) => {
+        nav.flyTo(to, pace);
+        let most = 0;
+        for (let n = 1; nav.flight; n++) {
+          e.step(1 / 20);
+          await new Promise((r) => setTimeout(r));
+          if (!watch || n % 3 || nav.altitude > 3e6 || nav.altitude < 1.5e5) continue;
+          const a = look();
+          shadows.enabled = false;
+          const b = look();
+          shadows.enabled = true;
+          let darker = 0;
+          for (let i = 1; i < a.length; i += 16) if (b[i] > 30 && a[i] < b[i] * 0.75) darker++;
+          most = Math.max(most, darker / (a.length / 16));
+        }
+        return most;
+      };
+      const R = Math.PI / 180;
+      if (orbit) await fly({ lat: 0.1, lon: 82 * R, range: 1.75e7, heading: 0, tilt: 0 }, 3, false);
+      const lon = (82 - far) * R;
+      e.clock.setLocal(lon, 9.5);
+      const most = await fly({ lat: 25 * R, lon, range: 60_000, heading: 0, tilt: 0.9 }, 0.62, true);
+      e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
+      return most;
+    }, [far, orbit] as const);
+    falsely = Math.max(falsely, most);
+    flights.push(`${name} ${(most * 100).toFixed(1)} %`);
+  }
+  check('long flights end without false shadows on the ground', falsely < 0.03, flights.join(', '));
+
   // Compares the maps with rays followed to the sun through the terrain itself, step by step.
   for (const [name, lat, lon, range, local] of [
     ['a ridge in the morning', -24.138, 30.31, 9000, 7.2], ['a canyon in the evening', -37.887, -98.325, 2600, 16.6],
@@ -946,8 +995,41 @@ if (mode === 'clouds') {
     for (let o = image.width * 4 + 1; o < data.length; o += 4) if (Math.abs(data[o] - data[o - image.width * 4]) > 40) n++;
     return n;
   }, picture);
-  await slope.close();
   check('clouds end softly at a slope, not in steps', jumps < 230, `${jumps} hard jumps`);
+
+  // Down through a closed cover as fast as on a tour. What the smoothed picture remembers must not
+  // fall behind the camera, or the ground shows through. Each look is compared with one at rest.
+  await goTo(slope, { seed: 'aurora', lat: 3.34, lon: -100, range: 1.5e6, tilt: 20, local: 15.4 }, 60_000);
+  const torn = await slope.evaluate(async () => {
+    const e = window.__earth!.engine;
+    const nav = e.nav!;
+    const gl = e.renderer.getContext();
+    const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+    const shot = () => {
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const R = Math.PI / 180;
+    const looks: number[] = [];
+    e.renderer.setAnimationLoop(null);
+    nav.flyTo({ lat: 3.34 * R, lon: -112.9 * R, range: 22_000, heading: -87 * R, tilt: 68 * R }, 0.62);
+    for (let n = 1; nav.flight; n++) {
+      e.step(1 / 30);
+      if (n % 8 === 0 && nav.altitude < 130_000 && nav.altitude > 30_000) {
+        const a = shot();
+        for (let i = 0; i < 12; i++) e.step(0);
+        const b = shot();
+        let dark = 0;
+        for (let i = 1; i < a.length; i += 16) if (b[i] > 100 && a[i] < b[i] * 0.6) dark++;
+        looks.push(dark / (a.length / 16));
+      }
+      await new Promise((r) => setTimeout(r));
+    }
+    return looks;
+  });
+  await slope.close();
+  check('a closed cover of clouds stays closed on a fast way down', torn.length > 4 && Math.max(...torn) < 0.02, torn.map(percent).join(', '));
 }
 
 if (mode === 'plants') {

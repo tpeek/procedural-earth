@@ -486,7 +486,8 @@ void main() {
     hi = max(hi, c);
     away = min(away, texelFetch(uPlace, there, 0).y);
   }
-  vec4 p = uOldViewProj * vec4((normalize(vRay) * away + uMoved) * 1000.0, 1.0);
+  vec3 seen = normalize(vRay) * away + uMoved;
+  vec4 p = uOldViewProj * vec4(seen * 1000.0, 1.0);
   vec2 uv = p.xy / p.w * 0.5 + 0.5;
   if (p.w <= 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return;
   uv /= uExtent;
@@ -503,6 +504,9 @@ void main() {
   outCloud = mix(old, now, fresh);
   outCloud.a = min(outCloud.a, 1.0);
   vec4 oldPlace = texelFetch(uOldPlace, clamp(ivec2(uv * vec2(textureSize(uOldPlace, 0))), ivec2(0), textureSize(uOldPlace, 0) - 1), 0);
+  // Old distances count from where the camera was. On a fast way down, clouds would seem to lie behind
+  // the ground, and the ground would show in their place.
+  if (oldPlace.y < SKY) oldPlace.xy = max(vec2(0.0), oldPlace.xy + away - length(seen));
   // Distances to cloud and to empty sky must not be mixed. A new ray that missed the cloud does not
   // make the picture forget how far away it is.
   if (max(oldPlace.y, place.y) < 2.0 * min(oldPlace.y, place.y)) outPlace.xy = mix(oldPlace.xy, place.xy, fresh);
