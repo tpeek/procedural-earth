@@ -25,6 +25,12 @@ const sunStep = (power: number) => SUN_STEP * Math.min(5, Math.max(1, 2 ** (powe
 /** Movement of the camera, as a share of a map's half width, that asks for a new one. */
 export const DRIFT = 0.1;
 
+/** How far from the camera the maps' plane may touch the planet, as a share of the planet's radius.
+ *  Farther off, the ground below the camera would stand like a wall on that plane. */
+const LEAN = 0.08;
+/** A map this many times over its limits shows another place. */
+const ELSEWHERE = 5;
+
 export interface ShadowFrame {
   /** The map reaches `SMALLEST * 2 ** power` metres to each side. */
   readonly power: number;
@@ -46,6 +52,13 @@ export function finestPower(height: number, now: number): number {
   // Keep what there is until it is clearly wrong, or hovering at a limit would swap maps forever.
   if (want <= now + 0.15 && want > now - 1.15) return now;
   return Math.min(LARGEST, Math.ceil(want));
+}
+
+/** Where the plane of new maps touches the planet: where it did so far, if that is still near the
+ *  point below the camera. */
+export function anchorFor(now: Vec3 | null, foot: Vec3, power: number): Vec3 {
+  const far = Math.min(8 * SMALLEST * 2 ** power, LEAN * length(foot));
+  return now && length(sub(foot, now)) <= far ? now : foot;
 }
 
 export function makeFrame(power: number, texels: number, origin: Vec3, foot: Vec3, sun: Vec3): ShadowFrame {
@@ -77,11 +90,22 @@ export function climbed(f: ShadowFrame, sun: Vec3): number {
   return Math.min(1, Math.max(-1, (slope(sun) - slope(f.sun)) / width));
 }
 
-/** How badly a map needs to be made anew: 1 or more means it does. */
-export function staleness(f: ShadowFrame, foot: Vec3, sun: Vec3): number {
+/** How far the camera has left the middle of a map: 1 or more means that it needs a new one. */
+function drifted(f: ShadowFrame, foot: Vec3): number {
   const rel = sub(foot, f.origin);
   const off = Math.max(Math.abs(dot(rel, f.x) - f.middle[0]), Math.abs(dot(rel, f.y) - f.middle[1]));
-  return Math.max(off / (DRIFT * f.half), length(sub(sun, f.sun)) / sunStep(f.power));
+  // Across the plane alone, the far side of the planet would count as near.
+  return Math.max(off / (DRIFT * f.half), length(rel) / (2 * LEAN * length(foot)));
+}
+
+/** How badly a map needs to be made anew: 1 or more means it does. */
+export function staleness(f: ShadowFrame, foot: Vec3, sun: Vec3): number {
+  return Math.max(drifted(f, foot), length(sub(sun, f.sun)) / sunStep(f.power));
+}
+
+/** Whether a map shows another place, as after a long flight, and is of no use at all here. */
+export function elsewhere(f: ShadowFrame, foot: Vec3): boolean {
+  return drifted(f, foot) >= ELSEWHERE;
 }
 
 /** Loaded tiles that together cover the map, no finer than its texels deserve. A tile that is

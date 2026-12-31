@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import { addScaled, dot, length, scale, smoothstep, sub, type Vec3 } from '../core/math';
 import type { TileNode } from '../terrain/quadtree';
-import { climbed, DRIFT, finestPower, LARGEST, makeFrame, MAX_SHADOW_MAPS, type ShadowFrame, SMALLEST, staleness, tilesFor, USABLE } from '../terrain/shadowFrames';
+import { anchorFor, climbed, DRIFT, elsewhere, finestPower, LARGEST, makeFrame, MAX_SHADOW_MAPS, type ShadowFrame, SMALLEST, staleness, tilesFor, USABLE } from '../terrain/shadowFrames';
 import type { Globals } from './globals';
 import { retire } from './retire';
 
@@ -270,7 +270,7 @@ export class GroundShadows {
     }
     const foot = scale(eye, (this.radius + ground) / r);
     // Texels stay where they are on the ground for as long as the origin does.
-    if (!this.origin || length(sub(foot, this.origin)) > 8 * SMALLEST * 2 ** this.power) this.origin = foot;
+    this.origin = anchorFor(this.origin, foot, this.power);
 
     for (const m of this.maps) if (m) m.age += dt;
     this.turn = (this.turn + 1) % count;
@@ -279,7 +279,9 @@ export class GroundShadows {
     for (let i = count - 1; i >= 0; i--) {
       const power = this.power + i;
       const m = this.mapAt(power);
-      let need = m ? staleness(m.frame, foot, sun) : 1000 + i;
+      // Missing ones come first, and of those the widest: each takes from the next wider one what
+      // comes in over its edge.
+      let need = m && !elsewhere(m.frame, foot) ? Math.min(999, staleness(m.frame, foot, sun)) : 1000 + i;
       if (m && need < 1 && i === this.turn && m.age > SETTLE_SECONDS && m.changes !== changes) {
         // Is any of the new tiles of use here?
         m.changes = changes;
@@ -301,7 +303,7 @@ export class GroundShadows {
       const m = this.mapAt(this.power + i);
       const info = g.uShadeInfo.value[i];
       if (!m || m.strength < 1 || m.changes !== changes) this.settled = false;
-      if (!m) {
+      if (!m || elsewhere(m.frame, foot)) {
         info.set(0, 0, 0, 1);
         g.uShadeX.value[i].set(0, 0, 0, 0);
         g.uShadeY.value[i].set(0, 0, 0, 0);
@@ -369,8 +371,7 @@ export class GroundShadows {
 
     // Another place fades in like a new map.
     const old = this.mapAt(power);
-    const same = old && staleness(old.frame, foot, old.frame.sun) < 5;
-    this.maps[layer] = { frame: f, tiles, changes, age: 0, strength: same ? old.strength : 0 };
+    this.maps[layer] = { frame: f, tiles, changes, age: 0, strength: old && !elsewhere(old.frame, foot) ? old.strength : 0 };
     this.drawn++;
   }
 

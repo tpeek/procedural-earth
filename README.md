@@ -132,7 +132,8 @@ Some decisions worth knowing before changing things:
 - **A quarter of the clouds per frame.** `volume.ts` follows rays at half resolution, and only one in
   four of those per frame. The rest comes from earlier frames, moved along with the camera and the
   wind. Anything that changes there has to be looked at in motion, not only in a still picture:
-  mistakes show as trails, or as cloud in front of branches. `npm run check -- clouds` looks for both.
+  mistakes show as trails, as cloud in front of branches, or, where remembered distances fall behind
+  the camera on a fast way down, as dark bars. `npm run check -- clouds` looks for all of them.
 - **Clouds part.** A camera that comes to rest inside a cloud would see nothing, so the cloud thins out
   up to the place it looks at, within two and a half seconds.
 - **It rains where the clouds are thick.** The weather map decides, so rain moves with its clouds and lies
@@ -255,7 +256,9 @@ Some decisions worth knowing before changing things:
   tiles that are already loaded, so workers and tile data know nothing of shadows. A map is drawn
   anew when the sun or the camera has moved or better tiles have come, one per frame at most;
   in between, the shader moves the shadows on with the sun. `shadowFrames.ts` decides where maps
-  lie and which tiles go into them. It has no graphics in it and is tested on its own.
+  lie and which tiles go into them. It has no graphics in it and is tested on its own. The plane
+  that all maps lie on must touch the planet near the camera. After a flight halfway around it,
+  the ground would otherwise stand on that plane like a wall and lie in its own shadow.
 - **Trees throw shadows with their portraits.** Seen from the sun, a tree is one of the pictures it has
   anyway, so a map of thousands costs two triangles each. `treeShadows.ts` keeps four nested squares, 64 m
   to 4 km to each side, that look along the sun's rays, and uses three at a time. For every spot they hold
@@ -288,9 +291,9 @@ npm run check -- controls      # keys let go late, other keyboards, stray finger
 npm run check -- recover       # the planet comes back after the browser takes the graphics chip away
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
-npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees
+npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees, and after long flights
 npm run check -- plants        # grass, stones and shrubs where they belong, moving in the wind, without piling up memory
-npm run check -- clouds        # near clouds match far ones, stay behind trees, end softly at slopes, leave no trails, part around a resting camera
+npm run check -- clouds        # near clouds match far ones, stay behind trees, end softly at slopes, leave no trails, stay closed on the way down, part around a resting camera
 npm run check -- weather       # fog at dawn and not at noon, haze by climate, rain and snow under thick cloud only
 npm run check -- water         # waves break on open beaches only, rivers mirror the woods beside them, every version of the ground shader draws the same
 npm run check -- soak          # accelerated discovery; watches memory and clearance

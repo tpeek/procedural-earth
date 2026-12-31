@@ -3,7 +3,7 @@ import { QUALITY } from '../src/app/quality';
 import { DEG, dot, length, scale, sub, type Vec3 } from '../src/core/math';
 import { latLonToDir } from '../src/core/geo';
 import { TileNode } from '../src/terrain/quadtree';
-import { climbed, finestPower, LARGEST, makeFrame, MAX_SHADOW_MAPS, SMALLEST, staleness, tilesFor } from '../src/terrain/shadowFrames';
+import { anchorFor, climbed, elsewhere, finestPower, LARGEST, makeFrame, MAX_SHADOW_MAPS, SMALLEST, staleness, tilesFor } from '../src/terrain/shadowFrames';
 import type { TileSlot } from '../src/terrain/tileSlot';
 
 const R = 6_371_000;
@@ -63,6 +63,41 @@ describe('shadow maps', () => {
     expect(staleness(f, place(20.02, 30), morning)).toBeGreaterThan(1);
     expect(staleness(f, foot, latLonToDir(5 * DEG, 95.005 * DEG))).toBeLessThan(1);
     expect(staleness(f, foot, latLonToDir(5 * DEG, 95.05 * DEG))).toBeGreaterThan(1);
+  });
+
+  it('touch the planet near the camera, however far it has flown', () => {
+    // Up from one place, over to the other side of the planet, and down again.
+    let anchor: Vec3 | null = null;
+    let power = 0;
+    let moves = 0;
+    for (let i = 0; i <= 2000; i++) {
+      const t = i / 2000;
+      power = finestPower(2e4 + 2.5e6 * Math.sin(Math.PI * t), power);
+      const foot = place(10 + 20 * t, 30 + 170 * t);
+      const next = anchorFor(anchor, foot, power);
+      if (next !== anchor) moves++;
+      anchor = next;
+      expect(length(sub(foot, anchor))).toBeLessThan(0.081 * R);
+      // Every map made here has the ground below the camera nearly level, and is not out of date at once.
+      const f = makeFrame(power, 512, anchor, foot, morning);
+      expect(dot(f.up, foot) / length(foot)).toBeGreaterThan(0.99);
+      expect(staleness(f, foot, morning)).toBeLessThan(1);
+    }
+    // Moving the anchor shifts all texels, so it stays where it is in between.
+    expect(moves).toBeLessThan(120);
+    const here = place(30, 200);
+    expect(anchorFor(here, place(30.01, 200), 2)).toBe(here);
+  });
+
+  it('are known to show another place, even the one right across the planet', () => {
+    for (const power of [2, 6, LARGEST]) {
+      const foot = place(20, 30);
+      const f = makeFrame(power, 512, foot, foot, morning);
+      expect(elsewhere(f, foot)).toBe(false);
+      expect(elsewhere(f, place(20 + (20 * SMALLEST * 2 ** power * 0.01) / 111_000, 30))).toBe(false);
+      expect(elsewhere(f, place(-20, -150))).toBe(true);
+      expect(elsewhere(f, place(20, 130))).toBe(true);
+    }
   });
 
   it('know how far the sun has climbed since', () => {
