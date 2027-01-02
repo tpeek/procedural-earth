@@ -5,6 +5,8 @@
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
  *  imitates a high-density screen, with the resolution governor on as users have it. */
 import type { Page } from 'playwright-core';
+import { SHAPES } from '../src/render/trees/plantKinds';
+import { COVER } from '../src/world/undergrowth';
 import { goTo, idlePace, openBrowser, openPage, waitReady } from './browser';
 
 const mode = process.argv[2] ?? 'ui';
@@ -1037,6 +1039,8 @@ if (mode === 'plants') {
     meadow: { lat: -32.9921, lon: 71.18611, range: 22, tilt: 86, heading: 20, local: 9 },
     desert: { lat: -33.09206, lon: -26.92676, range: 22, tilt: 86, heading: 20, local: 9 },
     forest: { lat: 36.16366, lon: -107.74869, range: 22, tilt: 86, heading: 20, local: 10 },
+    shore: { lat: -39.95807, lon: 79.43669, range: 26, tilt: 84, heading: 20, local: 9.5 },
+    taiga: { lat: 47.15628, lon: -110.90033, range: 16, tilt: 82, heading: 30, local: 11 },
   };
   const see = (v: keyof typeof views, more = {}) => goTo(page, { seed: 'meridian', ...views[v], ...more }, 60_000);
   const count = () => page.evaluate(() => {
@@ -1044,6 +1048,11 @@ if (mode === 'plants') {
     const w = e.world!;
     return { ...w.cover.stats, shrubs: w.undergrowth.stats.portraits + w.undergrowth.stats.models, near: w.undergrowth.stats.models, geometries: e.renderer.info.memory.geometries, textures: e.renderer.info.memory.textures };
   });
+  /** How many plants of a kind close by are drawn in full. */
+  const close = (kind: number) => page.evaluate(([kind, shapes]) => {
+    const { near } = window.__earth!.engine.world!.undergrowth as unknown as { near: { mesh: { geometry: { instanceCount: number } } }[] };
+    return near.slice(kind * shapes, (kind + 1) * shapes).reduce((n, s) => n + s.mesh.geometry.instanceCount, 0);
+  }, [kind, SHAPES] as const);
   /** Share of the picture's pixels that change while `seconds` pass. */
   const moved = (seconds: number, part: 'grass' | 'everything' | 'nothing') => page.evaluate(([seconds, part]) => {
     const e = window.__earth!.engine;
@@ -1084,10 +1093,19 @@ if (mode === 'plants') {
   await see('desert');
   const desert = await count();
   check('a desert has stones and no grass', desert.stones > 1000 && desert.blades < 0.02 * meadow.blades, `${desert.stones} stones, ${desert.blades} blades`);
+  check('flowers grow in the meadow, none in the desert', meadow.flowers > 300 && desert.flowers === 0, `${meadow.flowers} and ${desert.flowers}`);
+  const strays = [await close(COVER.reed), await close(COVER.log)];
 
   await see('forest');
   const forest = await count();
   check('a forest has an undergrowth', forest.shrubs > 500, `${forest.shrubs} plants`);
+
+  await see('shore');
+  const reeds = await close(COVER.reed);
+  check('reeds stand along a lake, none in the desert', reeds > 50 && strays[0] === 0, `${reeds} close by, ${strays[0]} in the desert`);
+  await see('taiga');
+  const trunks = await close(COVER.log);
+  check('fallen trunks lie in a forest, none in the desert', trunks > 5 && strays[1] === 0, `${trunks} close by, ${strays[1]} in the desert`);
 
   await see('meadow', { range: 3000, tilt: 40 });
   const high = await count();

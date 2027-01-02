@@ -1,5 +1,5 @@
-/** Shaders that grow grass and strew stones. The graphics chip does the planting itself: each
- *  blade and stone finds its spot from its number, and there reads from the tile's own textures
+/** Shaders that grow grass and flowers and strew stones. The graphics chip does the planting itself:
+ *  each blade, flower and stone finds its spot from its number, and there reads from the tile's own textures
  *  how high the ground lies, what it looks like and what grows on it. */
 import * as THREE from 'three';
 import { ATMOSPHERE_GLSL } from '../atmosphere';
@@ -172,6 +172,131 @@ void main() {
   outColor = vec4(vColor, 1.0);
 ${DEPTH_OUT}}`;
 
+/** Parts of a flower: see `flowerShape`. */
+const PART = { petal: 0, heart: 1, stem: 2 } as const;
+
+const FLOWER_VERTEX = PLANT + /* glsl */ `
+/** Which part of the flower this corner belongs to. */
+in float aPart;
+/** How many flowers the climate allows, 0..1. */
+uniform float uBloom;
+centroid out vec3 vColor;
+const int SORTS = 7;
+/** Colour of the petals and of the heart. The first and the last sort are rare: bellflower, cornflower,
+ *  yarrow, daisy, buttercup, knapweed, poppy. */
+const vec3 PETALS[SORTS] = vec3[](vec3(0.30, 0.20, 0.62), vec3(0.10, 0.14, 0.62), vec3(0.74, 0.44, 0.52), vec3(0.80, 0.80, 0.76), vec3(0.78, 0.55, 0.03), vec3(0.45, 0.10, 0.40), vec3(0.70, 0.07, 0.02));
+const vec3 HEARTS[SORTS] = vec3[](vec3(0.70, 0.66, 0.50), vec3(0.20, 0.10, 0.34), vec3(0.68, 0.58, 0.20), vec3(0.72, 0.45, 0.02), vec3(0.62, 0.36, 0.02), vec3(0.50, 0.20, 0.42), vec3(0.03, 0.02, 0.03));
+/** Radius in centimetres, width of the petals, how far they close to a cup, and height. */
+const vec4 FORM[SORTS] = vec4[](vec4(2.2, 1.00, 0.90, 0.80), vec4(2.4, 0.70, 0.30, 1.05), vec4(2.6, 1.00, 0.15, 0.85), vec4(2.5, 0.62, 0.05, 0.95), vec4(1.9, 1.10, 0.45, 1.05), vec4(1.9, 0.85, 0.80, 1.00), vec4(3.4, 1.25, 0.45, 1.15));
+void main() {
+  int n = int(aPlot + 0.5);
+  ivec2 plot = ivec2(n % uSide, n / uSide);
+  uint own = scramble(scramble(uSeed + uint(n) * 0x85ebca6bu) + uint(aNumber) * 0x9e3779b1u);
+  vec2 at = vec2(chance(own), chance(own));
+  vec3 across, down;
+  vec3 local = groundAt(plot, at, across, down);
+  vec3 root = local + modelMatrix[3].xyz;
+  float dist = length(root);
+  vec2 uv = (vec2(plot) + at) / float(uSide) * uTexMap.x + uTexMap.y;
+  vec4 soil = textureLod(uColor, uv, 0.0);
+  float family = soil.a;
+  float left = kept(dist);
+  float dry = smoothstep(0.27, 0.45, family);
+  float wood = 1.0 - smoothstep(0.1, 0.22, family);
+  // They come in drifts, with a few strays in between.
+  float drift = smoothstep(-0.12, 0.38, 0.6 * rough(local, ${fit(36)}) + 0.5 * rough(local, ${fit(7)}));
+  float lie = uBloom * grassy(family) * smoothstep(0.05, 0.3, textureLod(uData, uv, 0.0).z) * (0.05 + 0.95 * drift) * mix(1.0, 0.45, dry) * mix(1.0, 0.5, wood);
+  float grown = grownBy(lie * left);
+  if (grown <= 0.0) { none(); return; }
+
+  // Each drift is mostly of one sort; where two meet they mix.
+  float sorts = 0.5 + 0.62 * rough(local + vec3(13.0, 37.0, 5.0), ${fit(52)}) + 0.3 * rough(local + vec3(3.0, 1.0, 7.0), ${fit(11)}) + 0.34 * (chance(own) - 0.5);
+  int sort = clamp(int(sorts * float(SORTS)), 0, SORTS - 1);
+  vec4 form = FORM[sort];
+  float tall = mix(0.48, 0.27, max(dry, 0.6 * wood)) * form.w * (0.72 + 0.5 * chance(own)) * uFade * (0.4 + 0.6 * grown);
+  // Fewer have to colour the same meadow, and none may be smaller than a pixel.
+  float radius = max(form.x * 0.01 * (0.8 + 0.4 * chance(own)) * pow(left, -0.35), 0.9 * dist * uPixelAngle) * grown;
+  vec3 up = uCamUp;
+  vec3 east = normalize(cross(vec3(0.0, 1.0, 0.0), up));
+  vec3 north = cross(up, east);
+  float way = chance(own) * 6.2831853;
+  vec3 lean = east * cos(way) + north * sin(way);
+  float push = gust(root);
+  float soft = chance(own);
+  vec3 curve = lean * (0.05 + 0.3 * soft + 0.05 * sin(uTime * (4.0 + 3.0 * soft) + way * 3.0) * (0.4 + push)) + uWind * (0.08 + 0.5 * push * push);
+  float bent = dot(curve, curve);
+  float t = aPart > ${(PART.stem - 0.5).toFixed(1)} ? position.y : 1.0;
+  vec3 p = root + (up * (t - 0.32 * bent * t * t) + curve * t * t) * tall / (1.0 + 0.25 * bent);
+  vec3 v = p / max(length(p), 1e-3);
+
+  // The flower looks up, a little to the sun and to the side it leans to.
+  vec3 axis = normalize(up + 0.8 * curve + 0.45 * lean * soft + 0.3 * uSunDir);
+  vec3 X = normalize(cross(axis, lean + 0.013 * up));
+  vec3 Z = cross(X, axis);
+  vec3 normal = axis;
+  vec3 albedo;
+  if (aPart > ${(PART.stem - 0.5).toFixed(1)}) {
+    vec3 side = normalize(cross(up + curve, v) + 1e-4 * east);
+    p += side * position.x * max(0.0012, 0.35 * dist * uPixelAngle);
+    albedo = soil.rgb * vec3(0.8, 1.05, 0.65);
+  } else {
+    // x is the angle, y the way out from the middle, z across the petal.
+    vec2 d = vec2(cos(position.x), sin(position.x));
+    vec2 q = d * position.y + vec2(-d.y, d.x) * position.z * form.y;
+    bool heart = aPart > ${(PART.heart - 0.5).toFixed(1)};
+    float cup = form.z * position.y * position.y;
+    q *= 1.0 - 0.45 * form.z * position.y;
+    p += (X * q.x + Z * q.y + axis * (heart ? 0.16 : cup)) * radius;
+    normal = normalize(axis - 0.9 * form.z * position.y * (X * d.x + Z * d.y));
+    albedo = heart ? HEARTS[sort] : PETALS[sort] * mix(0.62, 1.0, position.y) * (0.85 + 0.3 * chance(own));
+  }
+  vec3 sun, sky;
+  probe(root, sun, sky);
+  float px = dist * uPixelAngle;
+  sun *= sunShare(root, 0.0, px);
+  float share = treeShare(p, px, 0.0).x;
+  vec3 through = sun * (1.0 - share) * LEAF_LIGHT;
+  sun *= share;
+  float muS = dot(up, uSunDir);
+  float day = smoothstep(-0.02, 0.05, muS + 0.03);
+  float facing = dot(normal, uSunDir);
+  // Petals are thin: against the light they glow.
+  float direct = max(0.0, (facing + 0.3) / 1.3) + 0.35 * max(0.0, dot(v, uSunDir));
+  vec3 light = sun * direct * day + (sky * 1.4 + through + moonlight()) * (0.55 + 0.45 * t);
+  vec3 plain = soil.rgb * (sun * max(0.0, muS) + sky * 1.4 + moonlight());
+  vColor = mix(albedo * light, plain, smoothstep(0.35, 0.97, dist / uCover)) / PI;
+  project(p);
+}`;
+
+/** A flower: petals around a heart, on a stem; or for the distance just a patch of colour.
+ *  Petals give x as an angle, y as the way out from the middle and z across, 1 being the radius. */
+export function flowerShape(simple: boolean): { position: number[]; part: number[]; index: number[] } {
+  const position: number[] = [];
+  const part: number[] = [];
+  const index: number[] = [];
+  const corner = (x: number, y: number, z: number, of: number) => {
+    position.push(x, y, z);
+    part.push(of);
+    return part.length - 1;
+  };
+  const turn = (k: number, n: number) => (k / n) * 2 * Math.PI;
+  if (simple) {
+    const c = Array.from({ length: 4 }, (_, k) => corner(turn(k, 4), 0.9, 0, PART.petal));
+    index.push(c[0], c[1], c[2], c[0], c[2], c[3]);
+    return { position, part, index };
+  }
+  for (let k = 0; k < 6; k++) {
+    const a = turn(k, 6);
+    const c = [corner(a, 0.06, 0, PART.petal), corner(a, 0.62, -0.4, PART.petal), corner(a, 0.95, -0.2, PART.petal), corner(a, 0.95, 0.2, PART.petal), corner(a, 0.62, 0.4, PART.petal)];
+    for (let j = 1; j < 4; j++) index.push(c[0], c[j], c[j + 1]);
+  }
+  const ring = Array.from({ length: 6 }, (_, k) => corner(turn(k, 6), 0.27, 0, PART.heart));
+  for (let j = 1; j < 5; j++) index.push(ring[0], ring[j], ring[j + 1]);
+  const stem = [0, 0.5, 1].map((y) => [corner(-1, y, 0, PART.stem), corner(1, y, 0, PART.stem)]);
+  for (let j = 0; j < 2; j++) index.push(stem[j][0], stem[j][1], stem[j + 1][0], stem[j][1], stem[j + 1][1], stem[j + 1][0]);
+  return { position, part, index };
+}
+
 const STONE_VERTEX = PLANT + /* glsl */ `
 /** 1 for the copy of a stone that lies flat as its shadow. */
 in float aShadow;
@@ -282,6 +407,7 @@ export interface CoverUniforms {
   uSide: THREE.IUniform<number>;
   uSeed: THREE.IUniform<number>;
   uFade: THREE.IUniform<number>;
+  uBloom: THREE.IUniform<number>;
   uColor: THREE.IUniform<THREE.Texture | null>;
   uData: THREE.IUniform<THREE.Texture | null>;
   uTexMap: THREE.IUniform<THREE.Vector2>;
@@ -291,7 +417,7 @@ export interface CoverUniforms {
 
 export function createCoverMaterials(globals: Globals, uLogFC: THREE.IUniform<number>) {
   const tile: CoverUniforms = {
-    uGround: { value: null }, uSide: { value: 1 }, uSeed: { value: 0 }, uFade: { value: 1 }, uColor: { value: null }, uData: { value: null },
+    uGround: { value: null }, uSide: { value: 1 }, uSeed: { value: 0 }, uFade: { value: 1 }, uBloom: { value: 0 }, uColor: { value: null }, uData: { value: null },
     uTexMap: { value: new THREE.Vector2(1, 0) }, uDetailOrigin: { value: new THREE.Vector3() }, uDetailFine: { value: new THREE.Vector3() },
   };
   const make = (vertexShader: string, fragmentShader: string, side: THREE.Side) => {
@@ -299,5 +425,5 @@ export function createCoverMaterials(globals: Globals, uLogFC: THREE.IUniform<nu
     const material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader, side, uniforms: { ...globals, ...tile, uTotal, uLogFC } });
     return Object.assign(material, { uTotal });
   };
-  return { tile, grass: make(GRASS_VERTEX, GRASS_FRAGMENT, THREE.DoubleSide), stones: make(STONE_VERTEX, STONE_FRAGMENT, THREE.DoubleSide) };
+  return { tile, grass: make(GRASS_VERTEX, GRASS_FRAGMENT, THREE.DoubleSide), flowers: make(FLOWER_VERTEX, GRASS_FRAGMENT, THREE.DoubleSide), stones: make(STONE_VERTEX, STONE_FRAGMENT, THREE.DoubleSide) };
 }

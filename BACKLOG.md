@@ -77,11 +77,12 @@ kilometre between two looks. *Start:* `PLACES` and `descend()` in `riverLevels.t
 
 ## P1: Phase 3 and 4, realism near the ground
 
-4. **Ground cover, the rest.** Grass, stones, shrubs, ferns, rocks, wind and two shapes per plant are
-   done (December 2026). Left: confirm 60 fps from 2 m up on mains power, where the last goal of this
-   item was never measured (in Low Power Mode neither the old nor the new version reaches it); reeds along
-   water, flowers, fallen trunks in forests. *Start:* `src/world/undergrowth.ts` and
-   `src/render/cover/undergrowthModels.ts`.
+4. **Ground cover, the rest.** Grass, stones, shrubs, ferns, rocks, wind, two shapes per plant (December
+   2026), reeds, flowers and fallen trunks (January 2027) are done. From 2 m up on mains power open
+   ground and shores hold 60 fps, dense forest only 45 to 51 at full resolution. Left: 60 fps in forest
+   too, which belongs to item 3; grass and flowers that differ by region; water lilies; driftwood on
+   beaches. The undergrowth has all eight kinds that fit in its byte, so more kinds need a second family
+   or a wider `look`. *Start:* `src/world/undergrowth.ts` and `src/render/cover/undergrowthModels.ts`.
 5. **Clouds, the rest.** Low clouds have depth near and inside their layer, and match the view from
    orbit (December 2026). Left: kinds of cloud by weather, such as flat layers, fair-weather heaps and
    thunderheads; depth for the high veils; shadows of mountains on clouds. *Start:* `cloudHeaps()` and

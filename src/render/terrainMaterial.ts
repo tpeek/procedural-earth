@@ -371,7 +371,8 @@ void main() {
     float D = exp(-tan2 / var) / (PI * var * ch * ch * ch * ch);
     float Fh = 0.02 + 0.98 * pow(1.0 - max(0.0, dot(hv, -v)), 5.0);
     float glint = Fh * D / (4.0 * max(0.12, nv));
-    vec3 spec = sun * 0.5 * min(glint, 40.0) * smoothstep(-0.02, 0.03, muS);
+    // Leaves let some light through, but the sun is not seen behind them.
+    vec3 spec = sun * 0.5 * min(glint, 40.0) * smoothstep(-0.02, 0.03, muS) * smoothstep(0.1, 0.6, trees.x);
 
     // Reflected sky: brighter toward the horizon, bluer overhead.
     vec3 rd = reflect(v, n);

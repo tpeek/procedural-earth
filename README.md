@@ -99,7 +99,7 @@ seed ─▶ atlas worker ─▶ Atlas ─▶ tile workers ─▶ TileData ─▶
 | `src/render/weather` | Haze, fog in the valleys, and raindrops and snowflakes around the camera |
 | `src/render/water` | Swell and breakers, the shore they follow, and what water reflects |
 | `src/render/trees` | Models of five kinds of tree, pictures of them, and drawing the woods |
-| `src/render/cover` | What covers the ground near the eye: grass, stones, and the models of shrubs, ferns and rocks |
+| `src/render/cover` | What covers the ground near the eye: grass, flowers, stones, and the models of shrubs, ferns, reeds, fallen trunks and rocks |
 | `src/nav` | Camera, input, flights, discovery mode |
 | `src/ui`, `src/app` | Interface; engine loop, clock, quality, links |
 
@@ -236,12 +236,23 @@ Some decisions worth knowing before changing things:
   fewer are drawn, and the last ones take on the colour of the ground, which hides the edge of the
   woods at 3 to 4 km. No image or model is downloaded: leaves are drawn by `twigTexture.ts`.
 - **Undergrowth is planted like the trees, on the finest tiles.** `undergrowth.ts` places bushes, heath,
-  desert scrub, ferns, boulders and crags by climate, slope and the ground's colours, exactly on the
-  triangles that are drawn there. The same `Forest` class draws them. A family of plants (`plantKinds.ts`)
-  says what differs: its kinds, their size, and how they sway. Every kind of plant has two shapes.
-- **Grass and small stones are not stored anywhere.** `plots.ts` finds the squares of the mesh near the
-  eye on which something grows, and the shaders in `coverMaterial.ts` work out every blade and stone from
-  the number of its square. They read the height, colour and shade of the ground there, so grass takes on
+  desert scrub, ferns, reeds, fallen trunks, boulders and crags by climate, slope and the ground's colours,
+  exactly on the triangles that are drawn there. The same `Forest` class draws them. A family of plants
+  (`plantKinds.ts`) says what differs: its kinds, their size, and how they sway. Every kind of plant has two
+  shapes. Kind and shape share a byte with the direction, so a family has eight kinds at most.
+- **Reeds** stand along fresh, quiet water, from 60 cm deep to 45 cm above it, in belts with gaps. The sea,
+  salt lakes and rapids have none. Each patch has one sort, common reed or bulrush. The models reach below
+  the water, but their pictures end at it: a picture stands a little before its plant, so the water there
+  would not hide the foot.
+- **Fallen trunks** lie only where the floor is painted as forest and damp enough, and in whichever of 16
+  directions the ground fits them best. Where an end would hang in the air or sink in, there is none. They
+  have no pictures, of which a trunk would fill only a thin strip. Instead, their models are drawn four times
+  as far away as those of shrubs. One shape was torn out with its roots, the
+  other broke and lies under moss.
+- **Grass, flowers and small stones are not stored anywhere.** `plots.ts` finds the squares of the mesh near
+  the eye on which something grows, and the shaders in `coverMaterial.ts` work out every blade, flower and
+  stone from the number of its square. A tile only says how many flowers its climate allows (`bloomOf()`),
+  and noise gathers seven sorts of them into drifts. They read the height, colour and shade of the ground there, so grass takes on
   the colour of the meadow it stands in. It thins out up to 80 m away on High, while the ground below
   loses the shade between the blades at the same rate, which hides the edge.
 - **Buffers that change every frame go through `StreamAttribute`.** Updating a small buffer in place made
@@ -292,7 +303,7 @@ npm run check -- recover       # the planet comes back after the browser takes t
 npm run check -- zoom          # orbit to ground and back, with frame times and clearance
 npm run check -- frames        # steady frame time at five heights
 npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees, and after long flights
-npm run check -- plants        # grass, stones and shrubs where they belong, moving in the wind, without piling up memory
+npm run check -- plants        # grass, flowers, stones, shrubs, reeds and fallen trunks where they belong, moving in the wind, without piling up memory
 npm run check -- clouds        # near clouds match far ones, stay behind trees, end softly at slopes, leave no trails, stay closed on the way down, part around a resting camera
 npm run check -- weather       # fog at dawn and not at noon, haze by climate, rain and snow under thick cloud only
 npm run check -- water         # waves break on open beaches only, rivers mirror the woods beside them, every version of the ground shader draws the same
@@ -432,8 +443,14 @@ turns (Chrome, High, 1280 × 800, on battery in Low Power Mode while other progr
 | Tundra | 15 ms | 18 ms |
 | Forest | 23 ms | 25 to 26 ms |
 
-Neither version held 60 frames a second in these views in that mode. On mains power this has not been
-measured yet.
+Neither version held 60 frames a second in these views in that mode. On mains power (January 2027, with
+reeds, flowers and trunks, at full resolution) grassland, desert, tundra and a lake shore hold 60, and
+dense forest 45 to 51. There the governor lowers the resolution for visitors.
+
+Reeds make a frame on a lake shore 2.6 ms longer, because they fill a part of the view that was empty. In a
+mountain meadow full of flowers, among fallen trunks in a wood and above a river with reeds, the
+difference was less than 1 ms (Chrome, High, 1280 × 800, in turns with the version before, on mains power
+while other programs were busy).
 
 Clouds with depth make a frame up to 2.4 ms longer, most of all from close above them. Whole frames,
 the version with two flat sheets of cloud against this one (Chrome, High, 1280 × 800, on mains power):
@@ -484,9 +501,11 @@ coast at 49 instead of 54, at 90 % of the resolution.
 ## Current limitations
 
 - **Plants repeat.** Every kind of tree, shrub and rock has two shapes, turned, stretched and scaled.
-  Grass is of one kind everywhere, without flowers or reeds. Shadows do not sway with the plants.
+  Grass is of one kind everywhere, and flowers are of the same seven sorts on every continent. Shadows do
+  not sway with the plants.
 - **Grass ends** 32 to 110 m away, depending on the quality, and shrubs at about 300 to 900 m. Low, flat
-  light can still show where. No grass grows below water, and no driftwood or shells lie on beaches.
+  light can still show where. Flowers end with the grass, and fallen trunks 48 to 180 m away. Nothing grows
+  below water or floats on it, and no driftwood or shells lie on beaches.
 - **Shadows of trees** are the outlines of pictures from eight sides and four heights, so up close they
   do not match every branch. During a fast descent they follow new trees with a delay of up to a tenth
   of a second. They fade out with the trees, on High between about 1 and 2.5 km, where a pattern

@@ -30,14 +30,21 @@ export function share(distance: number, far: number): number {
   return (1 - 0.7 * t(0.08, 0.55)) * (1 - t(0.6, 1));
 }
 
+/** Kinds that have pictures. */
+export const pictured = (plants: PlantKinds) => Math.min(plants.kinds, plants.lying);
+
 /** What the pictures of trees and their shadows have in common. */
 export const treeGlsl = (plants: PlantKinds) => /* glsl */ `
 /** Foot of the tree and its height; tint, then kind and variant. */
 in vec4 aPlace;
 in vec4 aLook;
 const float REACH[${plants.kinds}] = float[](${plants.reach.map((r) => r.toFixed(3)).join(', ')});
+const float SWAY[${plants.kinds}] = float[](${plants.sway.map((r) => r.toFixed(3)).join(', ')});
+const float NEAR[${plants.kinds}] = float[](${plants.near.map((r) => r.toFixed(3)).join(', ')});
 const float PITCH = ${((PITCH * Math.PI) / 180).toFixed(5)};
 float kindOf() { return floor(aLook.a * 255.0 / ${VARIANTS.toFixed(1)} + 0.001); }
+/** Whether this is a fallen trunk, whose length runs along its x axis. */
+bool isLying() { return kindOf() > ${(plants.lying - 0.5).toFixed(1)}; }
 float shapeOf() { return floor(fract(aLook.a * 255.0 / ${VARIANTS.toFixed(1)} + 0.001) * ${SHAPES.toFixed(1)}); }
 float turnOf() { return fract(aLook.a * 255.0 / ${FACINGS.toFixed(1)} + 0.001) * 6.2831853; }
 float girthOf() { return mix(${plants.girth.map((g) => g.toFixed(2)).join(', ')}, fract(aPlace.w * 13.7)); }
@@ -67,7 +74,7 @@ vec2 picture(vec3 to, vec3 up, vec3 X, vec3 Z, out vec3 right, out vec3 above, o
   level = dot(level, level) > 1e-6 ? normalize(level) : X;
   right = cross(up, level);
   above = cross(to, right);
-  return (vec2(side + shapeOf() * ${SIDES.toFixed(1)}, kindOf() * ${TIERS.toFixed(1)} + tier) + 0.5 + position.xy * 0.5) / vec2(${(SIDES * SHAPES).toFixed(1)}, ${(plants.kinds * TIERS).toFixed(1)});
+  return (vec2(side + shapeOf() * ${SIDES.toFixed(1)}, kindOf() * ${TIERS.toFixed(1)} + tier) + 0.5 + position.xy * 0.5) / vec2(${(SIDES * SHAPES).toFixed(1)}, ${(pictured(plants) * TIERS).toFixed(1)});
 }
 `;
 
@@ -100,7 +107,7 @@ out float vFragDepth;
 #endif
 /** Light and haze change little across a tree, so its corners share them. */
 void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
-  vStone = step(${(plants.stoneFrom - 0.5).toFixed(1)}, kindOf());
+  vStone = step(${(plants.stones[0] - 0.5).toFixed(1)}, kindOf()) * step(kindOf(), ${(plants.stones[1] + 0.5).toFixed(1)});
   vTint = pow(aLook.rgb, vec3(2.2));
   vUp = up;
   float muS = dot(up, uSunDir);
@@ -113,7 +120,7 @@ void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
   vPlain = 0.0;
 }
 /** How far the wind pushes the top of a tree, in metres. */
-vec3 swayOf(vec3 foot) { return uWind * ((1.0 - vStone) * ${plants.sway.toFixed(3)} * aPlace.w * (0.25 + 1.5 * gust(foot))); }
+vec3 swayOf(vec3 foot) { return uWind * (SWAY[int(kindOf())] * aPlace.w * (0.25 + 1.5 * gust(foot))); }
 void project(vec3 rel) {
   vRel = rel;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.0);
@@ -125,7 +132,7 @@ void project(vec3 rel) {
  *  so that few are in between at any time. The portrait appears before the model goes, or the
  *  background would show through both. */
 float handover(float dist) {
-  float at = mix(uNear.x, uNear.y - 3.0, fract(aPlace.w * 7.31));
+  float at = mix(uNear.x, uNear.y - 3.0, fract(aPlace.w * 7.31)) * NEAR[int(kindOf())];
   return smoothstep(at, at + 3.0, dist);
 }
 `;
@@ -197,7 +204,8 @@ out vec3 vNormal;
 out float vOpen;
 out vec3 vBark;
 void main() {
-  vBark = position * aPlace.w;
+  // The grain of the wood runs along y.
+  vBark = (isLying() ? position.yxz : position) * aPlace.w;
   vec3 X, Z;
   axes(uCamUp, turnOf(), X, Z);
   vec3 foot = aPlace.xyz;
@@ -210,8 +218,9 @@ void main() {
   X *= girth;
   Z *= girth;
   vec3 at = position + aInward;
+  vec3 middle = foot + (isLying() ? X * at.x + uCamUp * 0.2 : uCamUp * 0.5) * aPlace.w;
   at = foot + (X * at.x + uCamUp * at.y + Z * at.z) * aPlace.w;
-  vLit = vec2(treeShareOn(at, foot + uCamUp * 0.5 * aPlace.w, aPlace.w, uv.x < 0.0 && vStone < 0.5, 0.0, false));
+  vLit = vec2(treeShareOn(at, middle, aPlace.w, uv.x < 0.0 && vStone < 0.5 && !isLying(), 0.0, false));
   vec3 reach = -(X * aInward.x + uCamUp * aInward.y + Z * aInward.z) * aPlace.w;
   vec3 sway = swayOf(foot);
   // The whole crown leans with the gusts, and every twig trembles on its own.
@@ -242,16 +251,24 @@ void main() {
   } else if (vTwig.x < 0.0) {
     // Furrows run along the trunk; moss and damp stain it in patches.
     vec4 furrow = texture(uNoise, vBark * vec3(1.0, 0.16, 1.0) * 0.55) * 2.0 - 1.0;
+    vec4 cracks = texture(uNoise, vBark * vec3(1.0, 0.2, 1.0) * 2.7) * 2.0 - 1.0;
+    furrow = vec4(furrow.x - 0.55 * max(0.0, 0.5 - 2.2 * abs(cracks.x)), furrow.yzw + 0.7 * cracks.yzw);
     float stain = texture(uNoise, vBark * 0.06).r;
     outColor.a = 1.0;
     t = vec4(clamp(0.55 + 0.9 * furrow.x + 0.5 * (stain - 0.5), 0.1, 1.0), 2.0, 0.0, 1.0);
+    // Dead wood: fresh and pale where it broke, or under moss where the rain falls on it.
+    t.r += 0.55 * max(0.0, -1.0 - vTwig.y);
+    t.r *= 1.0 - 0.55 * max(0.0, 1.0 - abs(vTwig.y + 0.5) * 2.0);
+    float moss = texture(uNoise, vBark * 0.35).r * 2.0 - 1.0;
+    moss = max(0.0, vTwig.y) * smoothstep(0.1, 0.55, dot(n, vUp) + 0.75 * moss + 0.3 * furrow.x);
+    t.rg = mix(t.rg, vec2(0.55 + 0.5 * furrow.x, 0.8), moss);
     n = normalize(n - 0.5 * (furrow.yzw - n * dot(furrow.yzw, n)));
   } else {
     // Smaller pictures of a twig cover less than the twig does.
     vec2 px = vTwig * vec2(textureSize(uTwigs, 0));
     cut(t.a * (1.0 + 0.25 * max(0.0, 0.5 * log2(max(dot(dFdx(px), dFdx(px)), dot(dFdy(px), dFdy(px)))))));
   }
-  shade(vec3(t.r, t.g * 0.5, vOpen), n);
+  shade(vec3(t.r, mix(t.g * 0.5, 1.0, t.b), vOpen), n);
 }`;
 
 const portraitVertex = (plants: PlantKinds) => vertexShared(plants) + /* glsl */ `
@@ -271,7 +288,7 @@ void main() {
   float share;
   float size = grownSize(d, uCount, share) * uGrown;
   float portrait = handover(dist);
-  if (size <= 0.0 || portrait <= 0.0) {
+  if (size <= 0.0 || portrait <= 0.0 || isLying()) {
     gl_Position = vec4(0.0, 0.0, 0.0, -1.0);
     return;
   }

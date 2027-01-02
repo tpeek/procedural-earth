@@ -1,4 +1,4 @@
-/** Which plots of ground show grass and small stones, and how much. A plot is one square of the
+/** Which plots of ground show grass, flowers and small stones, and how much. A plot is one square of the
  *  finest tiles' mesh. Nothing here draws, so the rules can be tested on their own. */
 import { smoothstep, type Vec3 } from '../../core/math';
 import type { TileData } from '../../world/tileBuilder';
@@ -6,9 +6,10 @@ import type { TileData } from '../../world/tileBuilder';
 export interface CoverSettings {
   /** Distance at which the last blades of grass end, metres. 0 turns the cover off. */
   range: number;
-  /** Blades of grass and stones per square metre right in front of the eye. */
+  /** Blades of grass, stones and flowers per square metre right in front of the eye. */
   blades: number;
   stones: number;
+  flowers: number;
 }
 
 /** Up to this distance everything is shown, in metres. Beyond, it thins out by this power. */

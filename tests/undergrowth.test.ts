@@ -1,14 +1,15 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { dirToFace } from '../src/core/cubeSphere';
-import { cross, dot, length, normalize, sub, type Vec3 } from '../src/core/math';
+import { KNOT, RIVER_STRIDE } from '../src/world/atlas/format';
+import { add, addScaled, cross, dot, length, normalize, sub, type Vec3 } from '../src/core/math';
 import { Rng } from '../src/core/rng';
 import { compileKernel, makeKernel } from '../src/world/kernel';
 import { biomeName } from '../src/world/surface';
 import { Terrain } from '../src/world/terrain';
 import { buildTile, type TileData, type TileKey } from '../src/world/tileBuilder';
 import { VARIANTS } from '../src/world/trees';
-import { COVER, COVERS, FIRST_ROCK, MAX_UNDERGROWTH, UNDERGROWTH_LEVEL } from '../src/world/undergrowth';
-import { hashArray, smallAtlas } from './fixtures';
+import { COVER, COVERS, isRock, LOG_HALF, MAX_UNDERGROWTH, REEDS, UNDERGROWTH_LEVEL } from '../src/world/undergrowth';
+import { alongAxis, hashArray, smallAtlas } from './fixtures';
 
 const options = { texels: 128, quads: 32 };
 const atlas = smallAtlas('meridian');
@@ -104,6 +105,7 @@ describe('undergrowth', () => {
     for (const t of all()) {
       const { place } = t.undergrowth ?? { place: new Float32Array() };
       for (let k = 0; k < count(t); k += 29) {
+        if (kindOf(t, k) === COVER.reed) continue;
         const d = normalize([t.center[0] + place[k * 4], t.center[1] + place[k * 4 + 1], t.center[2] + place[k * 4 + 2]]);
         const g = terrain.evaluate(d[0], d[1], d[2], 0.6);
         expect(g.height).toBeGreaterThan(g.waterLevel - 0.3);
@@ -121,6 +123,95 @@ describe('undergrowth', () => {
     }
   });
 
+  it('lets reeds grow along fresh and quiet water only', () => {
+    let [reeds, others, shores] = [0, 0, 0];
+    /** Water at a place: 0 for none, 1 for a river or a lake, 2 for the sea. */
+    const water = (d: Vec3) => {
+      const v = terrain.evaluate(d[0], d[1], d[2], 0.6);
+      return v.wet ? (v.waterLevel > 0.01 ? 1 : 2) : 0;
+    };
+    for (let o = 0; o < atlas.rivers.length; o += RIVER_STRIDE * 5) {
+      // From the middle of the river to its bank.
+      let wet = normalize(terrain.unwarp(alongAxis(atlas, o, 1)[0]));
+      const side = normalize(cross(wet, [atlas.rivers[o + KNOT.tx], atlas.rivers[o + KNOT.ty], atlas.rivers[o + KNOT.tz]]));
+      let land = normalize(addScaled(wet, side, (3 * atlas.rivers[o + KNOT.half] + 20) / terrain.radius));
+      if (water(wet) !== 1 || water(land)) continue;
+      for (let k = 0; k < 12; k++) {
+        const middle = normalize(add(wet, land));
+        if (water(middle)) wet = middle;
+        else land = middle;
+      }
+      const t = buildTile(terrain, keyAt(land), options);
+      shores++;
+      for (let k = 0; k < count(t); k++) {
+        if (kindOf(t, k) !== COVER.reed) { others++; continue; }
+        reeds++;
+        if (reeds % 7) continue;
+        const { place } = t.undergrowth!;
+        const at = normalize([t.center[0] + place[k * 4], t.center[1] + place[k * 4 + 1], t.center[2] + place[k * 4 + 2]]);
+        const g = terrain.evaluate(at[0], at[1], at[2], 0.6);
+        const above = g.height - g.waterLevel;
+        // The rule looks at the corner of a sample, up to 0.6 m away.
+        expect(above).toBeGreaterThan(-REEDS.deep - 0.5);
+        expect(above).toBeLessThan(REEDS.high + 0.7);
+        expect(g.salt).toBeLessThan(0.5);
+      }
+    }
+    expect(shores).toBeGreaterThan(20);
+    expect(reeds).toBeGreaterThan(300);
+    expect(others).toBeGreaterThan(reeds / 20);
+    // Away from the water there are none.
+    for (const t of all()) if (t.dry) for (let k = 0; k < count(t); k++) expect(kindOf(t, k)).not.toBe(COVER.reed);
+  });
+
+  it('lays fallen trunks flat on the floor of woods', () => {
+    const woods = ['Tropical rainforest', 'Temperate forest', 'Boreal forest', 'Temperate rainforest'].filter((n) => tiles.has(n));
+    expect(woods.length).toBeGreaterThan(1);
+    for (const name of woods) expect(mean(name, COVER.log), name).toBeGreaterThan(3);
+    expect(mean('Tundra', COVER.log) + mean('Desert', COVER.log) + mean('Semi-desert', COVER.log)).toBeLessThan(1);
+    let seen = 0;
+    for (const t of all()) {
+      const V = options.quads + 1;
+      const up = normalize(t.center);
+      const east = normalize(cross([0, 1, 0], up));
+      const north = cross(up, east);
+      const { place, look } = t.undergrowth ?? { place: new Float32Array(), look: new Uint8Array() };
+      for (let k = 0; k < count(t); k++) {
+        if (kindOf(t, k) !== COVER.log) continue;
+        // The way the shaders turn it: see `turnOf` in treeMaterial.ts.
+        const turn = ((look[k * 4 + 3] % 16) / 16) * 2 * Math.PI;
+        const foot: Vec3 = [place[k * 4], place[k * 4 + 1], place[k * 4 + 2]];
+        for (const side of [-1, 1]) {
+          const far = side * LOG_HALF * place[k * 4 + 3];
+          const end = foot.map((v, q) => v + far * (Math.cos(turn) * east[q] + Math.sin(turn) * north[q])) as Vec3;
+          // The ground there, as high as the corners of the mesh around it.
+          let [low, high, near] = [Infinity, -Infinity, 0];
+          for (let i = 0; i < V * V; i++) {
+            const off = sub([t.position[i * 3], t.position[i * 3 + 1], t.position[i * 3 + 2]], end);
+            const h = dot(off, up);
+            if (length(off.map((v, q) => v - h * up[q]) as Vec3) > 2.6) continue;
+            low = Math.min(low, h);
+            high = Math.max(high, h);
+            near++;
+          }
+          expect(near).toBeGreaterThan(0);
+          expect(low).toBeLessThan(0.3);
+          expect(high).toBeGreaterThan(-0.3);
+          seen++;
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(200);
+  });
+
+  it('lets flowers grow in mild and damp meadows, not in deserts or on ice', () => {
+    const bloom = (name: string) => tiles.get(name)!.reduce((a, t) => a + t.bloom, 0) / tiles.get(name)!.length;
+    expect(bloom('Grassland')).toBeGreaterThan(0.6);
+    expect(bloom('Desert')).toBeLessThan(0.05);
+    expect(bloom('Ice sheet')).toBeLessThan(0.05);
+    for (const t of all()) expect(t.bloom >= 0 && t.bloom <= 1).toBe(true);
+  });
+
   it('belongs to the finest tiles only', () => {
     const t = tiles.get('Tropical rainforest')![0];
     expect(buildTile(terrain, keyAt(normalize(t.center), UNDERGROWTH_LEVEL - 1), options).undergrowth).toBeNull();
@@ -128,7 +219,7 @@ describe('undergrowth', () => {
 
   it('scatters rocks in rough country, most of them small', () => {
     const sizes: number[] = [];
-    for (const t of all()) for (let k = 0; k < count(t); k++) if (kindOf(t, k) >= FIRST_ROCK) sizes.push(t.undergrowth!.place[k * 4 + 3]);
+    for (const t of all()) for (let k = 0; k < count(t); k++) if (isRock(kindOf(t, k))) sizes.push(t.undergrowth!.place[k * 4 + 3]);
     expect(sizes.length).toBeGreaterThan(200);
     expect(sizes.filter((s) => s < 0.7).length / sizes.length).toBeGreaterThan(0.6);
   });

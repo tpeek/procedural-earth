@@ -4,13 +4,14 @@
  *  a soft edge. Densities multiply the depths, so that empty spots do not pull at them. */
 import * as THREE from 'three';
 import { length, sub, dot, type Vec3 } from '../../core/math';
+import { LOG_HALF } from '../../world/undergrowth';
 import type { Globals } from '../globals';
 import { retire } from '../retire';
 import type { Caster, PlantArt } from './forest';
 import { type PlantKinds, SHAPES } from './plantKinds';
 import { SIDES, TIERS } from './portraits';
 import { DEPTH, finestSquare, halfWidth, IN_USE, LIFT, outdated, reaches, SQUARES, thinned, type TreeFrame, treeFrame } from './treeFrames';
-import { treeGlsl } from './treeMaterial';
+import { pictured, treeGlsl } from './treeMaterial';
 import { AHEAD_GLSL, FADING_GLSL } from './treeShade';
 
 const APPEAR_SECONDS = 0.4;
@@ -79,6 +80,17 @@ void main() {
   vec2 tall = reach * stretch * mix(1.0, girth, clamp(rise, 0.0, 1.0));
   float v = position.y < 0.0 ? min(shift.x - tall.x, shift.y - tall.y) : max(shift.x + tall.x, shift.y + tall.y);
   vAt = vec3(position.x, (v - shift) / tall);
+  if (isLying()) {
+    // A strip along the trunk, as wide as its roots.
+    vec3 along = X * girth;
+    vec3 beside = normalize(cross(uSun, along) + 1e-4 * right);
+    vec3 at = foot + uUp * height * 0.2 + (along * position.x * ${LOG_HALF.toFixed(2)} + beside * position.y * 0.5) * height;
+    vAt = vec3(position.xy, shapeOf());
+    vPick = vec4(-1.0);
+    gl_Position = vec4(dot(at, uX.xyz) + uX.w, dot(at, uY.xyz) + uY.w, 0.0, 1.0);
+    vDepth = dot(at + uSun * aheadOf(height), uZ.xyz) + uZ.w + ${LIFT.toFixed(1)};
+    return;
+  }
   vec3 center = foot + uUp * height * 0.5;
   vec3 at = center + right * position.x * reach * girth + above * v;
   gl_Position = vec4(dot(at, uX.xyz) + uX.w, dot(at, uY.xyz) + uY.w, 0.0, 1.0);
@@ -95,7 +107,7 @@ flat in vec2 vFade;
 flat in float vStrength;
 in float vDepth;
 out vec4 outShade;
-const vec2 CELL = 1.0 / vec2(${(SIDES * SHAPES).toFixed(1)}, ${(plants.kinds * TIERS).toFixed(1)});
+const vec2 CELL = 1.0 / vec2(${(SIDES * SHAPES).toFixed(1)}, ${(pictured(plants) * TIERS).toFixed(1)});
 /** Both sides of one tier. */
 float seen(vec2 at, vec2 dx, vec2 dy, float row) {
   if (abs(at.y) > 1.0) return 0.0;
@@ -106,6 +118,14 @@ float seen(vec2 at, vec2 dx, vec2 dy, float row) {
 }
 void main() {
   vec3 dx = dFdx(vAt) * 0.5, dy = dFdy(vAt) * 0.5;
+  if (vPick.x < 0.0) {
+    // The trunk gets thinner towards the top. One sort has its roots still on.
+    float wide = vAt.z < 0.5 && vAt.x < -0.86 ? 0.85 : 0.33 - 0.1 * vAt.x;
+    float shade = 0.94 * vStrength * clamp((wide - abs(vAt.y)) / max(fwidth(vAt.y), 1e-3) + 0.5, 0.0, 1.0);
+    if (shade < 0.02) discard;
+    outShade = vec4(shade, shade * vDepth, 0.0, 1.0);
+    return;
+  }
   float low = vFade.y < 1.0 ? seen(vAt.xy, dx.xy * CELL, dy.xy * CELL, vPick.z) : 0.0;
   float high = vFade.y > 0.0 ? seen(vAt.xz, dx.xz * CELL, dy.xz * CELL, vPick.w) : 0.0;
   // Some light always finds its way through the leaves.
