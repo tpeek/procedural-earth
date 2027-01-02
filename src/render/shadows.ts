@@ -26,6 +26,8 @@ const FADE_TO = 3e6;
 const APPEAR_SECONDS = 0.4;
 /** Height where there is no ground at all, in metres. */
 const NOTHING = -1e6;
+/** Clouds have no small features, so maps for them have this many times fewer texels along a side. */
+const ALOFT = 4;
 /** While tiles are arriving, wait this long before drawing the same map again. */
 const SETTLE_SECONDS = 0.4;
 
@@ -70,6 +72,33 @@ float sunShare(vec3 rel, float above, float px) {
     if (i < last) next = mix(1.0, shadeIn(uShadeInfo[i + 1], shadeSpot(i + 1, rel), above), uShadeInfo[i + 1].y);
     lit = mix(next, lit, inside);
   }
+  return mix(1.0, lit, uShadeStrength);
+}
+`;
+
+/** For what floats above the ground. */
+export const ALOFT_GLSL = /* glsl */ `
+/** How high the shadow reaches, for the upper and the lower edge of the sun, in metres above the plane on
+ *  which the map lies, and the place relative to the camera in that measure. */
+uniform sampler2DArray uShadeTop;
+uniform vec4 uShadeZ[${MAX_SHADOW_MAPS}];
+float aloftIn(int i, vec3 rel, vec2 at) {
+  vec2 top = textureLod(uShadeTop, vec3(at * 0.5 + 0.5, uShadeInfo[i].x), 0.0).rg;
+  float wide = max(0.0, top.x - top.y);
+  float soft = uShadeInfo[i].z * ${ALOFT.toFixed(1)};
+  return smoothstep(0.0, 1.0, (dot(rel, uShadeZ[i].xyz) + uShadeZ[i].w + soft * 2.0 + wide * uShadeInfo[i].w - top.y) / max(wide, soft));
+}
+/** Share of the sun that mountains leave to a place in the air at rel from the camera, in metres. px is
+ *  the size of the spot. */
+float sunShareAloft(vec3 rel, float px) {
+  if (uShadeMaps == 0) return 1.0;
+  vec2 at = abs(shadeSpot(0, rel));
+  int last = uShadeMaps - 1;
+  int i = clamp(int(log2(max(px * uShadeFinest * ${(0.5 / ALOFT).toFixed(4)}, max(at.x, at.y) * ${(1 / (USABLE + 2 * DRIFT)).toFixed(4)})) + 1.0), 0, last);
+  at = shadeSpot(i, rel);
+  float inside = uShadeInfo[i].y * (1.0 - smoothstep(${(USABLE - 0.16).toFixed(2)}, ${USABLE.toFixed(2)}, max(abs(at.x), abs(at.y))));
+  float lit = inside > 0.0 ? aloftIn(i, rel, at) : 1.0;
+  if (inside < 1.0) lit = mix(i < last ? mix(1.0, aloftIn(i + 1, rel, shadeSpot(i + 1, rel)), uShadeInfo[i + 1].y) : 1.0, lit, inside);
   return mix(1.0, lit, uShadeStrength);
 }
 `;
@@ -165,6 +194,19 @@ void main() {
   outColor = vec4(clamp(top - ground(p), -3e4, 3e4), 0.0, 1.0);
 }`;
 
+/** The same before the ground is left out, and coarser. Of several heights it keeps the lowest, or clouds
+ *  that touch a slope would lie in the shadow of its upper part. */
+const ABOVE = /* glsl */ `
+precision highp float;
+uniform sampler2D uTop;
+out vec4 outColor;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) * ${ALOFT};
+  vec2 top = vec2(3e4);
+  for (int k = 0; k < ${ALOFT * ALOFT}; k++) top = min(top, max(vec2(-3e4), texelFetch(uTop, p + ivec2(k % ${ALOFT}, k / ${ALOFT}), 0).rg));
+  outColor = vec4(top, 0.0, 1.0);
+}`;
+
 interface ShadowMap {
   frame: ShadowFrame;
   tiles: TileNode[];
@@ -182,6 +224,7 @@ export class GroundShadows {
   /** By power, modulo the number of maps: zooming then replaces one map and keeps the others. */
   private readonly maps: (ShadowMap | null)[];
   private readonly target: THREE.WebGLArrayRenderTarget;
+  private readonly aloft: THREE.WebGLArrayRenderTarget;
   private readonly height: THREE.WebGLRenderTarget;
   private readonly tops: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
   private readonly heights = new THREE.Scene();
@@ -195,6 +238,7 @@ export class GroundShadows {
   private readonly start: THREE.ShaderMaterial;
   private readonly look: THREE.ShaderMaterial;
   private readonly finish: THREE.ShaderMaterial;
+  private readonly above: THREE.ShaderMaterial;
   private readonly supported: boolean;
   /** True when no map is missing, out of date or still fading in. */
   settled = false;
@@ -217,9 +261,11 @@ export class GroundShadows {
     });
     this.height = make(THREE.RedFormat);
     this.tops = [make(THREE.RGFormat), make(THREE.RGFormat)];
-    this.target = new THREE.WebGLArrayRenderTarget(texels, texels, maps, {
+    const stack = (size: number) => new THREE.WebGLArrayRenderTarget(size, size, maps, {
       type: THREE.HalfFloatType, format: THREE.RGFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false,
     });
+    this.target = stack(texels);
+    this.aloft = stack(texels / ALOFT);
     const material = (vertexShader: string, fragmentShader: string, uniforms: Record<string, THREE.IUniform>) => new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms, depthTest: false, depthWrite: false, blending: THREE.NoBlending, side: THREE.DoubleSide,
     });
@@ -235,11 +281,13 @@ export class GroundShadows {
     });
     this.look = material(FULLSCREEN, LOOK, { ...common, uTop: { value: null }, uStep: { value: 1 } });
     this.finish = material(FULLSCREEN, FINISH, { ...common, uHeight, uTop: { value: null } });
+    this.above = material(FULLSCREEN, ABOVE, { uTop: { value: null } });
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.start);
     this.quad.frustumCulled = false;
     this.pass.add(this.quad);
     for (const s of [this.heights, this.pass]) s.matrixWorldAutoUpdate = false;
     globals.uShade.value = this.target.texture;
+    globals.uShadeTop.value = this.aloft.texture;
     globals.uShadeMaps.value = 0;
   }
 
@@ -307,6 +355,7 @@ export class GroundShadows {
         info.set(0, 0, 0, 1);
         g.uShadeX.value[i].set(0, 0, 0, 0);
         g.uShadeY.value[i].set(0, 0, 0, 0);
+        g.uShadeZ.value[i].set(0, 0, 0, 0);
         continue;
       }
       m.strength = Math.min(1, m.strength + dt / APPEAR_SECONDS);
@@ -316,6 +365,7 @@ export class GroundShadows {
       const rel = sub(eye, f.origin);
       g.uShadeX.value[i].set(f.x[0] / f.half, f.x[1] / f.half, f.x[2] / f.half, (dot(rel, f.x) - f.middle[0]) / f.half);
       g.uShadeY.value[i].set(f.y[0] / f.half, f.y[1] / f.half, f.y[2] / f.half, (dot(rel, f.y) - f.middle[1]) / f.half);
+      g.uShadeZ.value[i].set(f.up[0], f.up[1], f.up[2], dot(rel, f.up));
     }
   }
 
@@ -367,6 +417,8 @@ export class GroundShadows {
     this.finish.uniforms.uTop.value = to.texture;
     const layer = power % this.maps.length;
     this.run(this.finish, this.target, layer);
+    this.above.uniforms.uTop.value = to.texture;
+    this.run(this.above, this.aloft, layer);
     renderer.setRenderTarget(null);
 
     // Another place fades in like a new map.
@@ -405,13 +457,14 @@ export class GroundShadows {
 
   dispose(): void {
     if (this.globals.uShade.value === this.target.texture) {
-      this.globals.uShade.value = null;
+      this.globals.uShade.value = this.globals.uShadeTop.value = null;
       this.globals.uShadeMaps.value = 0;
     }
     this.target.dispose();
+    this.aloft.dispose();
     this.height.dispose();
     for (const t of this.tops) t.dispose();
     this.quad.geometry.dispose();
-    retire(this.draw, this.start, this.look, this.finish);
+    retire(this.draw, this.start, this.look, this.finish, this.above);
   }
 }

@@ -1,10 +1,12 @@
 /** The weather map: cover of both cloud decks for the whole planet, drawn once per world.
- *  R is the cover of the low clouds, G that of the high ones, B how far the low clouds break into
- *  cells, and A the height of the land below, smoothed over some 80 km. */
+ *  R is the cover of the low clouds, G that of the high ones, B the kind of the low clouds from flat
+ *  layers (0) over heaps (0.5) to thunderheads (1), and A the height of the land below, smoothed over
+ *  some 80 km. */
 import * as THREE from 'three';
 import { smoothstep, type Vec3 } from '../../core/math';
 import { Rng, subSeed } from '../../core/rng';
 import type { Atlas } from '../../world/atlas/format';
+import { CLIMATE } from '../../world/weather';
 import { retire } from '../retire';
 
 const CYCLONES = 26;
@@ -74,7 +76,7 @@ void main() {
   vec3 q = p + uOffset;
   vec3 w = vec3(fbm(q * 1.7, 4, 0.5), fbm(q * 1.7 + 9.1, 4, 0.5), fbm(q * 1.7 - 5.3, 4, 0.5));
   vec3 s = normalize(p + 0.34 * w);
-  float storm = 0.0, eye = 1.0, clearing = 0.0;
+  float storm = 0.0, eye = 1.0, clearing = 0.0, squall = 0.0;
   for (int i = 0; i < ${CYCLONES}; i++) {
     vec3 c = uCyclone[i].xyz;
     float r = uCyclone[i].w;
@@ -91,6 +93,7 @@ void main() {
     float tail = pow(arm, 1.25) * (0.75 + 1.1 * fbm(q * 6.0 + 3.0, 4, 0.55)) * (1.0 - smoothstep(0.35, 1.5, d)) * smoothstep(0.02, 0.22, d);
     float core = (1.0 - smoothstep(0.06, 0.42, d)) * uCycloneB[i].z;
     storm = max(storm, (tail * 0.95 + core * 0.8) * uCycloneB[i].w);
+    squall = max(squall, smoothstep(0.35, 0.8, tail) * smoothstep(0.45, 0.8, d) * uCycloneB[i].w);
     clearing = max(clearing, (1.0 - arm) * (1.0 - smoothstep(0.5, 1.3, d)) * smoothstep(0.1, 0.4, d));
     if (uCycloneB[i].z > 0.9) eye = min(eye, smoothstep(0.012, 0.03, d));
   }
@@ -135,7 +138,17 @@ void main() {
   float low = smoothstep(0.03, 0.95, cover);
   float streak = fbm(vec3(s.x * 3.0, s.y * 13.0, s.z * 3.0) + 2.5 * w, 6, 0.6);
   float high = smoothstep(0.0, 0.55, streak + 0.5 * broad + 0.3 * storm + 0.16 * belt - 0.06);
-  outColor = vec4(low, high * 0.85, clamp(tropical + deckMask, 0.0, 1.0), climate.b);
+
+  // Flat layers lie over cool sea, over cold land and in the wide shields of cloud of the middle latitudes.
+  float warmth = ${CLIMATE.coldest.toFixed(1)} + ${CLIMATE.span.toFixed(1)} * climate.a;
+  float flatness = max(deckMask, 0.9 * smoothstep(5.0, -8.0, warmth));
+  flatness = max(flatness, smoothstep(0.35, 0.75, low) * smoothstep(24.0, 36.0, a));
+  // Warm, damp air rises highest: over the wet tropics, and in the squall lines at the outer arms of storms.
+  float muggy = smoothstep(17.0, 25.0, warmth) * smoothstep(0.35, 1.1, rain * ${CLIMATE.rain.toFixed(1)} + 0.5 * (1.0 - land));
+  float rising = muggy * smoothstep(0.02, 0.3, clumps + 0.25 * broad + 0.06);
+  rising = max(rising, squall * smoothstep(6.0, 14.0, warmth));
+  float kind = mix(mix(0.5, 0.06, flatness), 1.0, rising);
+  outColor = vec4(low, high * 0.85, kind, climate.b);
 }`;
 
 export function bakeCloudMap(renderer: THREE.WebGLRenderer, atlas: Atlas, size: number): THREE.WebGLCubeRenderTarget {
@@ -205,9 +218,9 @@ export class CoverMap {
     return faces.some((f) => f.some((v, i) => i % 4 === 0 && v > 0)) ? new CoverMap(faces, COPY) : null;
   }
 
-  /** Cover of the low clouds, 0..1, and height of the land below, 0..1, at a unit vector that has been
-   *  turned with the weather. */
-  at([x, y, z]: Vec3): { cover: number; land: number } {
+  /** Cover of the low clouds, 0..1, their kind, and height of the land below, 0..1, at a unit vector that
+   *  has been turned with the weather. */
+  at([x, y, z]: Vec3): { cover: number; kind: number; land: number } {
     const [ax, ay, az] = [Math.abs(x), Math.abs(y), Math.abs(z)];
     const [face, s, t, m] = ax >= ay && ax >= az ? (x > 0 ? [0, -z, -y, ax] : [1, z, -y, ax])
       : ay >= az ? (y > 0 ? [2, x, z, ay] : [3, x, -z, ay])
@@ -221,7 +234,7 @@ export class CoverMap {
       const px = (a: number, b: number) => this.faces[face][(b * n + a) * 4 + channel] / 255;
       return (px(i, j) * (1 - u + i) + px(i + 1, j) * (u - i)) * (1 - v + j) + (px(i, j + 1) * (1 - u + i) + px(i + 1, j + 1) * (u - i)) * (v - j);
     };
-    return { cover: read(0), land: read(3) };
+    return { cover: read(0), kind: read(2), land: read(3) };
   }
 }
 

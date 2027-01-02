@@ -55,9 +55,11 @@ the engine's late optimiser, code of ours on the page, and reusing tile textures
 (resting them for 20 frames changed nothing). Next: record it with Xcode's Metal system trace.
 
 Small: `npm run same-world` once hung in Chrome with nothing busy (December 2026) and passed twice
-since. Every step now has a time limit and says which one got stuck. `npm run check -- touch` hung once
-too: Chrome had started but had no process for a page, so the site was never loaded. *Start:* `openPage()` and
-the calls of `newPage()` in `scripts/`, which wait forever; give them a limit and start Chrome again.
+since. Every step now has a time limit and says which one got stuck. Chrome sometimes starts without a
+process for a page; `openBrowser()` in `scripts/browser.ts` notices that and starts it again (January 2027).
+
+Small: by moonlight the ground toward the horizon turns orange, because the air takes light away but sends no
+moonlight of its own (−37.5, −47.7 at one in the morning). *Start:* `throughAir()` in `atmosphere.ts`.
 
 Small: whether a real phone gives the graphics chip back as browsers on a computer do is not checked. The page then
 rebuilds the planet from its atlas, which stays in memory (`lose()` and `recover()` in `engine.ts`).
@@ -83,10 +85,11 @@ kilometre between two looks. *Start:* `PLACES` and `descend()` in `riverLevels.t
    too, which belongs to item 3; grass and flowers that differ by region; water lilies; driftwood on
    beaches. The undergrowth has all eight kinds that fit in its byte, so more kinds need a second family
    or a wider `look`. *Start:* `src/world/undergrowth.ts` and `src/render/cover/undergrowthModels.ts`.
-5. **Clouds, the rest.** Low clouds have depth near and inside their layer, and match the view from
-   orbit (December 2026). Left: kinds of cloud by weather, such as flat layers, fair-weather heaps and
-   thunderheads; depth for the high veils; shadows of mountains on clouds. *Start:* `cloudHeaps()` and
-   `climb()` in `src/render/clouds/shape.ts` and `volume.ts`.
+5. **Clouds, the rest.** Depth near and inside the low layer (December 2026), kinds of cloud by weather, depth
+   for the high veils and shadows of mountains on clouds (January 2027) are done. Left: heaps that grow into
+   thunderheads during the day, clouds that hang on summits, a middle layer between the low clouds and the
+   veils. *Start:* the kind of cloud in `src/render/clouds/weather.ts`, then `buildOf()` and `climb()` in
+   `shape.ts`.
 6. **River character, the rest.** Bends, varying width, bars, braids, waterfalls and deltas are done
    (December 2026). Left: oxbow lakes and old channels beside winding rivers, mist and moving water at
    falls, currents that show which way a river flows. *Start:*

@@ -33,6 +33,7 @@ out vec3 vAirLight;
 out vec3 vAirClear;
 out vec4 vCloudPlace;
 out vec3 vCloudRest;
+out vec3 vCloudBuild;
 /** How wet rain keeps the ground, 0..1, or how much snow is falling on it, 0..-1. */
 out float vWet;
 #ifdef WATER
@@ -86,8 +87,9 @@ void main() {
   // So do whole groups of clouds, as long as the camera is near enough.
   vCloudPlace = vec4(0.0);
   vCloudRest = vec3(0.0);
+  vCloudBuild = vec3(1.0, 1.0, 0.0);
   float muS = dot(up, uSunDir);
-  if (uCloudSolid >= 1.0 && uCloudAmount > 0.0 && muS > -0.02) cloudShadeBroad(up, max(0.0, length(vPlanet) * 0.001 - uRg), muS, dist * uPixelAngle, vCloudPlace, vCloudRest);
+  if (uCloudSolid >= 1.0 && uCloudAmount > 0.0 && muS > -0.02) cloudShadeBroad(up, max(0.0, length(vPlanet) * 0.001 - uRg), muS, dist * uPixelAngle, vCloudPlace, vCloudRest, vCloudBuild);
   vWet = 0.0;
   if (uCloudSolid > 0.0) vWet = uCloudSolid * uCloudAmount * rainfall(textureLod(uCloudMap, spinY(up, uCloudSpin.xy), 0.0)) * (1.0 - 2.0 * snowAt(length(vPlanet) * 0.001 - uRg));
   vUv = aUv;
@@ -123,6 +125,7 @@ in vec3 vAirLight;
 in vec3 vAirClear;
 in vec4 vCloudPlace;
 in vec3 vCloudRest;
+in vec3 vCloudBuild;
 in float vWet;
 #ifdef WATER
 in float vGale;
@@ -226,7 +229,7 @@ void main() {
 
   vec3 sun, sky;
   float share = 1.0;
-  if (muS > 0.0 && uCloudAmount > 0.0) share = uCloudSolid >= 1.0 ? cloudShadeFine(vCloudPlace, vCloudRest, px) : cloudShade(up, altKm, muS, px);
+  if (muS > 0.0 && uCloudAmount > 0.0) share = uCloudSolid >= 1.0 ? cloudShadeFine(vCloudPlace, vCloudRest, vCloudBuild, px) : cloudShade(up, altKm, muS, px);
   daylight(share, altKm, muS, sun, sky);
   sun *= sunShare(vRel, 0.0, px);
   vec2 trees = treeShare(vRel, px, 0.0);

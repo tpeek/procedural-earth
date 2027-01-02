@@ -3,11 +3,35 @@ import { chromium, firefox, webkit, type Browser, type Page } from 'playwright-c
 
 export const BASE = process.env.EARTH_URL ?? 'http://localhost:5183/';
 
-/** EARTH_BROWSER picks the engine: chrome (default), firefox, or webkit for Safari's. */
-export async function openBrowser(name = process.env.EARTH_BROWSER ?? 'chrome'): Promise<Browser> {
+/** A browser that takes longer than this to open an empty page never will. */
+const START_SECONDS = 12;
+
+function launch(name: string): Promise<Browser> {
   if (name === 'firefox') return firefox.launch({ headless: true });
   if (name === 'webkit') return webkit.launch({ headless: true });
   return chromium.launch({ channel: name, headless: true, args: ['--use-angle=metal', '--enable-gpu'] });
+}
+
+/** EARTH_BROWSER picks the engine: chrome (default), firefox, or webkit for Safari's. Now and then Chrome
+ *  starts without a process for its pages, and whoever asks for one waits forever. Then it is started anew. */
+export async function openBrowser(name = process.env.EARTH_BROWSER ?? 'chrome'): Promise<Browser> {
+  for (let left = 2; ; left--) {
+    const browser = await launch(name);
+    let timer: NodeJS.Timeout;
+    const late = new Promise<false>((done) => { timer = setTimeout(() => done(false), START_SECONDS * 1000); });
+    const opened = browser.newPage().then(async (page) => {
+      await page.evaluate('1');
+      await page.close();
+      return true;
+    });
+    // Closing the browser makes this fail, which is then expected.
+    opened.catch(() => {});
+    const ok = await Promise.race([opened, late]).finally(() => clearTimeout(timer));
+    if (ok) return browser;
+    console.error(`${name} opened no page within ${START_SECONDS} s${left ? '; starting it again' : ''}`);
+    await browser.close();
+    if (!left) throw new Error(`${name} does not open pages`);
+  }
 }
 
 /** The browser's own milliseconds per frame with nothing to draw. Safari and others stop

@@ -316,6 +316,7 @@ export class Engine {
     const near = this.cloudFade * smoothstep(1.7e5, 1.2e5, altitude);
     g.uCloudSolid.value = smoothstep(1.7e5, 1.2e5, altitude);
     world.weather.update(eye, altitude, sun, dt);
+    world.clouds.depth = QUALITY[this.quality].clouds.veil;
     world.clouds.update(altitude / 1000, this.cloudFade > 0, smoothstep(9e4, 1.2e5, altitude), near > 0);
 
     const a = -(this.clock.hours / 24) * 2 * Math.PI;
@@ -358,6 +359,8 @@ export class Engine {
       if (mirrored) this.mirror.keep(this.renderer, near > 0 ? this.volume.target.texture : picture.texture, picture.depthTexture, cam, eye);
       this.drops.render(this.renderer, this.volume.target, picture.depthTexture, cam, eye, altitude - ground, dt);
       if (world.clouds.over.visible) {
+        // Reflections keep a picture of their own, and may have been the last to draw.
+        this.renderer.setRenderTarget(this.volume.target);
         this.renderer.autoClear = false;
         this.renderer.render(world.clouds.over, cam);
         this.renderer.autoClear = true;

@@ -106,7 +106,12 @@ out vec3 vRel;
 out float vFragDepth;
 #endif
 /** Light and haze change little across a tree, so its corners share them. */
-void lightTree(vec3 rel, vec3 up, float altKm, float portrait) {
+void lightTree(vec3 rel, float portrait) {
+  // Each tree asks for its own spot: shadows of clouds are smaller than a tile.
+  vec3 place = uCamUp * (uRg + uCamH) + rel * 0.001;
+  float far = length(place);
+  vec3 up = place / far;
+  float altKm = max(0.0, far - uRg);
   vStone = step(${(plants.stones[0] - 0.5).toFixed(1)}, kindOf()) * step(kindOf(), ${(plants.stones[1] + 0.5).toFixed(1)});
   vTint = pow(aLook.rgb, vec3(2.2));
   vUp = up;
@@ -212,7 +217,7 @@ void main() {
   vTwig = uv;
   vNormal = X * normal.x + uCamUp * normal.y + Z * normal.z;
   vOpen = aOpen;
-  lightTree(foot, uCamUp, uCamH, handover(length(foot)));
+  lightTree(foot, handover(length(foot)));
   // Leaves right in front of the lens would only be in the way: they draw in.
   float girth = girthOf();
   X *= girth;
@@ -273,7 +278,6 @@ void main() {
 
 const portraitVertex = (plants: PlantKinds) => vertexShared(plants) + /* glsl */ `
 uniform vec3 uUp;
-uniform float uAltKm;
 uniform float uCount;
 uniform float uFar;
 uniform float uGrown;
@@ -303,7 +307,7 @@ void main() {
   vCell = picture(to, uUp, X, Z, right, above, tier);
   vX = X;
   vZ = Z;
-  lightTree(foot, uUp, uAltKm, portrait);
+  lightTree(foot, portrait);
   vPlain = 0.85 * smoothstep(0.3, 0.85, d);
   // At four places inside the crown; the corners of the picture lie outside it.
   vLit.x = treeShareOn(center + (right * position.x * 0.45 + above * position.y * 0.55) * radius, center, height, false, dist * 0.001, dist < 400.0);
@@ -335,7 +339,6 @@ void main() {
 
 export interface GroveUniforms {
   uUp: THREE.IUniform<THREE.Vector3>;
-  uAltKm: THREE.IUniform<number>;
   uCount: THREE.IUniform<number>;
   /** Distance at which the last trees go. */
   uFar: THREE.IUniform<number>;
@@ -350,7 +353,7 @@ export interface TreeTextures {
 
 export function createTreeMaterials(plants: PlantKinds, globals: Globals, uLogFC: THREE.IUniform<number>, art: TreeTextures, coverage: boolean) {
   const grove: GroveUniforms = {
-    uUp: { value: new THREE.Vector3() }, uAltKm: { value: 0 }, uCount: { value: 1 }, uFar: { value: 1 }, uGrown: { value: 1 },
+    uUp: { value: new THREE.Vector3() }, uCount: { value: 1 }, uFar: { value: 1 }, uGrown: { value: 1 },
   };
   /** Distances between which models hand over to portraits. */
   const uNear = { value: new THREE.Vector2() };
