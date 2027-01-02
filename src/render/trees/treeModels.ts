@@ -95,5 +95,6 @@ function growTrees(): TreeModel[] {
 }
 
 export const TREES: PlantKinds = {
-  kinds: KINDS, reach: [0.63, 0.59, 0.66, 0.86, 0.58], stoneFrom: KINDS, girth: [0.88, 1.16], lens: [2.5, 8], sway: 0.012, grow: growTrees,
+  kinds: KINDS, reach: [0.63, 0.59, 0.66, 0.86, 0.58], near: [1, 1, 1, 1, 1], stones: [KINDS, KINDS], sunk: [1, 1, 1, 1, 1], lying: KINDS,
+  girth: [0.88, 1.16], lens: [2.5, 8], sway: [0.012, 0.012, 0.012, 0.012, 0.012], grow: growTrees,
 };

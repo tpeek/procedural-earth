@@ -144,7 +144,7 @@ describe('plant models', () => {
         expect(m.open[i]).toBeLessThanOrEqual(1);
         top = Math.max(top, y);
       }
-      expect(top).toBeGreaterThan(0.85);
+      if (kind < plants.lying) expect(top).toBeGreaterThan(0.85);
       expect(top).toBeLessThan(1.2);
       expect(m.index.length / 3).toBeLessThan(1000);
     });

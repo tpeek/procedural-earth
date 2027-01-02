@@ -8,7 +8,7 @@ export interface TreeModel {
   position: Float32Array;
   /** Not the cards' own: they point out of the crown, so that it is lit as one round body. */
   normal: Float32Array;
-  /** Where in the twig texture, or far outside it for bark. */
+  /** Where in the twig texture, or x = -1 for bark. Then y says more about it: see `BARK`. */
   uv: Float32Array;
   /** How much daylight gets there, 0..1. */
   open: Float32Array;
@@ -16,6 +16,9 @@ export interface TreeModel {
   inward: Float32Array;
   index: Uint16Array;
 }
+
+/** Bark of a living tree, freshly broken wood, roots with earth on them, and a trunk under moss. */
+export const BARK = { live: -1, broken: -2, earth: -0.5, mossy: 1 } as const;
 
 export const add = (a: Vec3, b: Vec3, k = 1): Vec3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 export const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -86,8 +89,9 @@ export class Builder {
     this.index.push(first, first + 1, first + 2, first, first + 2, first + 3);
   }
 
-  /** A tapering limb through the given points. */
-  limb(points: Vec3[], from: number, to: number, sides: number, open: (p: Vec3) => number): void {
+  /** A tapering limb through the given points.
+   *  @param bark what covers it, see `BARK` */
+  limb(points: Vec3[], from: number, to: number, sides: number, open: (p: Vec3) => number, bark: number = BARK.live): void {
     let last = 0;
     points.forEach((p, k) => {
       const dir = unit(add(points[Math.min(points.length - 1, k + 1)], points[Math.max(0, k - 1)], -1));
@@ -98,7 +102,7 @@ export class Builder {
       for (let s = 0; s < sides; s++) {
         const w = (s / sides) * 2 * Math.PI;
         const n = add([a[0] * Math.cos(w), a[1] * Math.cos(w), a[2] * Math.cos(w)], b, Math.sin(w));
-        this.vertex(add(p, n, r), n, -1, -1, open(p));
+        this.vertex(add(p, n, r), n, -1, bark, open(p));
       }
       if (k) {
         for (let s = 0; s < sides; s++) {

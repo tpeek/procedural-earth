@@ -1,8 +1,9 @@
-/** Grows the models of what stands below the trees and on open ground: shrubs, ferns and rocks. */
+/** Grows the models of what stands below the trees, on open ground and at the water's edge: shrubs,
+ *  ferns, reeds, fallen trunks and rocks. */
 import type { Vec3 } from '../../core/math';
 import { Rng } from '../../core/rng';
-import { COVER, COVERS, FIRST_ROCK } from '../../world/undergrowth';
-import { add, Builder, clamp01, leafy, type TreeModel, unit } from '../trees/builder';
+import { COVER, COVERS, LOG_HALF } from '../../world/undergrowth';
+import { add, BARK, Builder, clamp01, cross, leafy, type TreeModel, unit } from '../trees/builder';
 import { type PlantKinds, SHAPES } from '../trees/plantKinds';
 import { TWIG } from '../trees/twigTexture';
 
@@ -122,6 +123,111 @@ function cushion(rng: Rng, sprigs: number, size: Vec3): TreeModel {
   return b.finish();
 }
 
+/** A stand of reeds: upright cards, each a handful of stems side by side. They reach well
+ *  below the ground, for banks slope. */
+function reeds(rng: Rng, cards: number, wide: number, cell: number): TreeModel {
+  const b = new Builder();
+  const turn = rng.range(0, Math.PI);
+  for (let k = 0; k < cards; k++) {
+    const a = k * 2.399963 + rng.range(-0.3, 0.3);
+    const r = ((k + 0.5) / cards) ** 0.6;
+    const foot: Vec3 = [Math.cos(a) * r * wide, -0.25, Math.sin(a) * r * wide];
+    const up = unit([Math.cos(a) * r * 0.2 + rng.gauss() * 0.07, 1, Math.sin(a) * r * 0.2 + rng.gauss() * 0.07]);
+    // Ragged, not round: clumps have to close into belts.
+    const tall = 0.25 + rng.range(0.7, 1.06) * (1 - 0.35 * r * r * rng.next());
+    // Spread over all directions, so that none shows the clump from its thin side.
+    const way = turn + k * 1.13;
+    const side = unit(cross(up, [Math.cos(way), 0, Math.sin(way)]));
+    const [h, w] = [tall / 2, tall / 4];
+    b.card(add(foot, up, h), [up[0] * h, up[1] * h, up[2] * h], [side[0] * w, side[1] * w, side[2] * w], cell,
+      (p) => [unit([p[0] * 0.9, 0.55 + 0.4 * p[1], p[2] * 0.9]), clamp01(0.22 + 0.85 * p[1])]);
+  }
+  return b.finish();
+}
+
+/** A tree that has fallen, along the x axis with its root at the far negative end.
+ *  @param thick radius at the root and at the top  @param rooted whether it tore its roots out of the
+ *  ground, or broke off  @param moss how much grows on it, 0..1 */
+function log(rng: Rng, from: number, to: number, thick: [number, number], rooted: boolean, moss: number): TreeModel {
+  const b = new Builder();
+  const light = (p: Vec3) => clamp01(0.5 + 1.3 * p[1]);
+  const bend = rng.range(-0.1, 0.1);
+  const radius = (x: number) => thick[0] + ((thick[1] - thick[0]) * (x - from)) / (to - from);
+  /** The middle of the trunk. It rests on the ground, a little sunk in, and its roots lift it there. */
+  const axis = (x: number): Vec3 => {
+    const t = (x - from) / (to - from);
+    return [x, radius(x) * 0.72 + (rooted ? 0.16 * (1 - t) ** 3 : 0) + 0.012 * Math.sin(9 * t), bend * Math.sin(Math.PI * t)];
+  };
+  const along = Array.from({ length: 9 }, (_, k) => axis(from + ((to - from) * k) / 8));
+  b.limb(along, thick[0], thick[1], 10, light, moss);
+  // Where it broke, the heart of the wood shows, with splinters along one side.
+  const broken = (x: number, out: number) => {
+    const r = radius(x);
+    const at = axis(x);
+    const turn = rng.range(0, 6.28);
+    const middle = b.vertex(add(at, [-out * r * 0.35, 0, 0]), [out, 0, 0], -1, BARK.broken, 0.35);
+    const ring = Array.from({ length: 20 }, (_, k) => {
+      const a = (k / 20) * 2 * Math.PI;
+      const long = r * Math.max(0, 0.3 + 0.75 * Math.cos(a - turn) + 0.35 * (k % 2) + rng.gauss() * 0.25);
+      const side: Vec3 = [0, Math.cos(a) * r * 0.97, Math.sin(a) * r * 0.97];
+      return [b.vertex(add(at, side), unit([out * 0.7, side[1] / r, side[2] / r]), -1, BARK.live, light(add(at, side))),
+        b.vertex(add(add(at, side, 0.93), [out * long, 0, 0]), unit([out, side[1] / r, side[2] / r]), -1, BARK.broken, 0.8)];
+    });
+    ring.forEach(([foot, tip], k) => {
+      const [foot2, tip2] = ring[(k + 1) % ring.length];
+      b.face(foot, foot2, tip2);
+      b.face(foot, tip2, tip);
+      b.face(middle, tip, tip2);
+    });
+  };
+  broken(to, 1);
+  if (!rooted) broken(from, -1);
+  else {
+    // The plate of earth and roots that came up with it, wider than high and torn at its rim.
+    const heart = axis(from);
+    const { points, faces } = ball(2);
+    const corner = points.map((d) => {
+      const a = Math.atan2(d[2], d[1]);
+      const lump = 1 + 0.13 * Math.sin(3 * a + 1) + 0.1 * Math.sin(7 * a) + rng.gauss() * 0.05;
+      const flat = 0.15 * (1 + 0.3 * Math.sin(4 * d[1] + 5 * d[2])) + 0.03 * rng.gauss();
+      const q: Vec3 = [heart[0] + d[0] * flat, heart[1] + d[1] * 0.5 * lump, heart[2] + d[2] * 0.58 * lump];
+      return b.vertex(q, unit([d[0] * 3, d[1] + rng.gauss() * 0.2, d[2] + rng.gauss() * 0.2]), -1, BARK.earth, 0.3 + 0.5 * clamp01(0.5 + d[1]));
+    });
+    for (const [i, j, k] of faces) b.face(corner[i], corner[j], corner[k]);
+    for (let k = 0; k < 18; k++) {
+      const a = k * 2.399963 + rng.range(-0.3, 0.3);
+      const out: Vec3 = [rng.range(-0.35, 0.1), Math.cos(a), Math.sin(a) * 1.12];
+      // Some hug the face of the plate, the others stick out at its rim and hang down.
+      const rim = k % 3 > 0;
+      const root = add(heart, [rim ? out[0] * 0.2 : -0.12, out[1], out[2]], rim ? 0.36 : 0.1);
+      const knee = add(root, out, rng.range(0.12, 0.2));
+      const end = add(knee, unit([out[0] - 0.3, out[1] * 0.7 - 0.45 + rng.gauss() * 0.3, out[2] * 0.8 + rng.gauss() * 0.4]), rng.range(0.06, 0.2));
+      const r = rng.range(0.014, 0.034);
+      b.limb([root, knee, end], r, r * 0.2, 4, light, BARK.earth);
+    }
+  }
+  // What is left of its branches. Those it fell on have gone into the ground.
+  for (let k = 0; k < 8; k++) {
+    const x = from + (to - from) * (0.3 + 0.085 * k + rng.range(-0.03, 0.03));
+    const a = (k * 2.399963) % (2 * Math.PI);
+    const dir = unit([rng.range(0.35, 0.9), Math.abs(Math.cos(a)) + 0.05, Math.sin(a) * 1.3]);
+    const r = radius(x);
+    const at = axis(x);
+    const long = rng.next() < 0.4 ? rng.range(0.4, 0.75) : rng.range(0.1, 0.24);
+    const knee = add(add(at, dir, r * 0.7), dir, long * 0.5);
+    b.limb([add(at, dir, r * 0.5), knee, add(knee, unit(add(dir, [0.35, rng.gauss() * 0.25, rng.gauss() * 0.25])), long * 0.55)], r * 0.24, r * 0.06, 4, light, moss * 0.5);
+  }
+  // Small plants take root in the moss.
+  for (let k = 0; k < Math.round(26 * moss); k++) {
+    const x = from + (to - from) * rng.range(0.03, 0.9);
+    const tilt = rng.range(-0.8, 0.8);
+    const r = radius(x);
+    const foot = add(axis(x), [0, Math.cos(tilt) * r * 0.9, Math.sin(tilt) * r * 0.9]);
+    b.sprig(rng, foot, unit([rng.gauss() * 0.4, 1, tilt + rng.gauss() * 0.4]), rng.range(0.06, 0.13), 0.9, k % 4 ? TWIG.heather : TWIG.small, (p) => [unit([p[0] - x, 1, p[2] - foot[2]]), 0.85]);
+  }
+  return b.finish();
+}
+
 function growUndergrowth(): TreeModel[] {
   const models: TreeModel[] = [];
   const put = (kind: number, ...shapes: TreeModel[]) => shapes.forEach((m, k) => (models[kind * SHAPES + k] = m));
@@ -137,9 +243,12 @@ function growUndergrowth(): TreeModel[] {
   put(COVER.fern, fern(new Rng(91), 19, 1.5), fern(new Rng(92), 15, 1.35));
   put(COVER.boulder, rock(new Rng(101), 16, 9, [0.85, 0.72, 0.75], 0.28), rock(new Rng(102), 13, 8, [0.7, 0.68, 0.95], 0.3));
   put(COVER.crag, rock(new Rng(111), 11, 34, [0.8, 0.86, 0.66], 0.22), rock(new Rng(112), 9, 40, [0.62, 0.92, 0.85], 0.18));
+  put(COVER.reed, reeds(new Rng(121), 22, 0.68, TWIG.reed), reeds(new Rng(122), 20, 0.62, TWIG.bulrush));
+  put(COVER.log, log(new Rng(131), -LOG_HALF + 0.15, LOG_HALF - 0.1, [0.17, 0.085], true, 0.55), log(new Rng(132), -LOG_HALF + 0.35, LOG_HALF - 0.35, [0.21, 0.15], false, BARK.mossy));
   return models;
 }
 
 export const UNDERGROWTH: PlantKinds = {
-  kinds: COVERS, reach: [0.9, 1.36, 0.9, 1.25, 1.2, 1.2], stoneFrom: FIRST_ROCK, girth: [0.72, 1.3], lens: [0.25, 0.9], sway: 0.035, grow: growUndergrowth,
+  kinds: COVERS, reach: [0.9, 1.36, 0.9, 1.25, 1.22, 1.2, 1.2, LOG_HALF + 0.3], near: [1, 1, 1, 1, 1.2, 1, 1, 4], stones: [COVER.boulder, COVER.crag], sunk: [1, 1, 1, 1, 0.03, 1, 1, 1], lying: COVER.log,
+  girth: [0.72, 1.3], lens: [0.25, 0.9], sway: [0.035, 0.035, 0.035, 0.035, 0.07, 0, 0, 0], grow: growUndergrowth,
 };

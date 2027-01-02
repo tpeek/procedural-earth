@@ -17,7 +17,7 @@ import { createTwigTexture } from './twigTexture';
 export interface PlantSettings {
   /** How far trees reach, as a share of the distance up to which their tiles are loaded. */
   reach: number;
-  /** Distance up to which trees are models, metres. */
+  /** Distance up to which trees are models, metres. Some kinds stay so for longer. */
   near: number;
   /** Pixels per side of a portrait. */
   portrait: number;
@@ -126,6 +126,9 @@ export class Forest {
   private readonly free: Grove[] = [];
   private readonly near: Stand[];
   private readonly filled: number[];
+  /** Distance up to which plants are models, by kind, and the largest of these. */
+  private readonly modelReach: number[];
+  private readonly farthest: number;
   private frame = 0;
 
   /** @param plantsOf the plants that a tile brings along  @param most plants on one tile, at most
@@ -136,6 +139,8 @@ export class Forest {
   ) {
     this.materials = createTreeMaterials(art.plants, globals, uLogFC, art, coverage);
     this.filled = new Array<number>(art.models.length).fill(0);
+    this.modelReach = art.plants.near.map((n) => n * settings.near);
+    this.farthest = Math.max(...this.modelReach);
     this.materials.uNear.value.set(settings.near * 0.72, settings.near);
     this.group.matrixAutoUpdate = false;
     // What stands in front hides ground whose pixels are costly, so draw it first.
@@ -178,7 +183,7 @@ export class Forest {
       grove.mesh.visible = nodes.has(node);
       if (!grove.mesh.visible) continue;
       this.show(grove, node, eye, far, total, shown);
-      if (distance < this.settings.near) this.gather(trees, node.center, eye);
+      if (distance < this.farthest) this.gather(trees, node.center, eye);
     }
     for (const [node, grove] of this.groves) {
       if (grove.lastUsed === this.frame) continue;
@@ -241,14 +246,18 @@ export class Forest {
   /** Collects the trees of a grove that stand close enough to be models. */
   private gather({ place, look }: Trees, center: Vec3, eye: Vec3): void {
     const [x0, y0, z0] = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
-    const reach = this.settings.near ** 2;
+    const reach = this.modelReach;
+    const most = this.farthest ** 2;
     for (let o = 0; o < place.length; o += 4) {
       const x = place[o] + x0;
       const y = place[o + 1] + y0;
       const z = place[o + 2] + z0;
-      if (x * x + y * y + z * z > reach) continue;
+      const far = x * x + y * y + z * z;
+      if (far > most) continue;
       const l = look[o + 3];
-      const model = Math.floor(l / VARIANTS) * SHAPES + Math.floor((l % VARIANTS) / FACINGS);
+      const kind = Math.floor(l / VARIANTS);
+      if (far > reach[kind] ** 2) continue;
+      const model = kind * SHAPES + Math.floor((l % VARIANTS) / FACINGS);
       if (this.filled[model] >= MAX_NEAR) continue;
       const to = this.filled[model]++ * 4;
       const stand = this.near[model];

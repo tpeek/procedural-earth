@@ -1,12 +1,12 @@
 /** Pictures of twigs, drawn leaf by leaf when the page opens. Red holds how light a leaf is,
- *  green how yellow, alpha its outline. */
+ *  green how yellow, blue how brown, alpha its outline. */
 import * as THREE from 'three';
 import { Rng } from '../../core/rng';
 
 /** Which cell of the texture shows what. */
-export const TWIG = { leaves: 0, needles: 1, sprig: 2, small: 3, frond: 4, heather: 5 } as const;
+export const TWIG = { leaves: 0, needles: 1, sprig: 2, small: 3, frond: 4, heather: 5, reed: 6, bulrush: 7 } as const;
 /** Cells side by side, and above each other. */
-export const TWIG_COLUMNS = 3;
+export const TWIG_COLUMNS = 4;
 export const TWIG_ROWS = 2;
 
 const CELL = 256;
@@ -100,6 +100,72 @@ export function drawTwigs(): Uint8Array {
     }
   }
   leaf(TWIG.needles, 0.0, 0.5, 0, 0.97, 0.02, 0.4, 0.8);
+
+  /** A stroke along a curve through three points, with its radius at both ends and in the middle. Reeds
+   *  are drawn on cards half as wide as long, so across it has to be twice as thick. */
+  const stroke = (cell: number, points: readonly (readonly [number, number])[], radius: (t: number) => number, light: number, yellow: number, brown: number) => {
+    const [ox, oy] = twigCell(cell).map((v) => v * CELL);
+    const [a, b, c] = points;
+    const steps = Math.ceil(1.5 * CELL * (Math.hypot(b[0] - a[0], b[1] - a[1]) + Math.hypot(c[0] - b[0], c[1] - b[1])));
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const [x, y] = [0, 1].map((q) => ((1 - t) ** 2 * a[q] + 2 * t * (1 - t) * b[q] + t * t * c[q]) * CELL);
+      const r = radius(t) * CELL;
+      if (r <= 0) continue;
+      for (let j = Math.max(2, Math.floor(y - 2 * r - 1)); j <= Math.min(CELL - 3, Math.ceil(y + 2 * r + 1)); j++) {
+        for (let i = Math.max(2, Math.floor(x - r - 1)); i <= Math.min(CELL - 3, Math.ceil(x + r + 1)); i++) {
+          const inside = Math.min(1, Math.min(1, 2 * r) * (r - Math.hypot(i + 0.5 - x, (j + 0.5 - y) / 2)) + 0.5);
+          if (inside <= 0) continue;
+          const o = ((oy + j) * WIDTH + ox + i) * 4;
+          // The side away from the light is darker, so that even thin stems look round.
+          const l = light * (1 + 0.16 * Math.max(-1, Math.min(1, (j + 0.5 - y) / (2 * r + 0.5))));
+          [255 * l, 255 * yellow, 255 * brown].forEach((v, q) => (out[o + q] = Math.round(out[o + q] + (Math.min(255, v) - out[o + q]) * inside)));
+          out[o + 3] = Math.max(out[o + 3], Math.round(255 * inside));
+        }
+      }
+    }
+  };
+  // Common reed: stems with long leaves that hang over, each under a feathery plume.
+  for (let k = 0; k < 9; k++) {
+    const t = ((k * 5) % 9) / 8;
+    const foot = 0.3 + 0.4 * t + rng.range(-0.03, 0.03);
+    const tall = rng.range(0.74, 0.93);
+    const lean = (t - 0.5) * 0.28 + rng.range(-0.05, 0.05);
+    const at = (q: number): [number, number] => [tall * q, foot + lean * q * q];
+    const light = 0.4 + 0.04 * k;
+    stroke(TWIG.reed, [at(0), [tall / 2, foot], at(1)], (q) => 0.0048 - 0.0024 * q, light, 0.75, 0);
+    for (let q = 0.24 + rng.range(0, 0.06), side = k % 2 ? 1 : -1; q < 0.93; q += rng.range(0.075, 0.105), side = -side) {
+      const [x, y] = at(q);
+      const long = rng.range(0.19, 0.29) * (1.1 - 0.4 * q);
+      const out1 = side * rng.range(0.1, 0.17);
+      stroke(TWIG.reed, [[x, y], [x + 0.75 * long, y + out1], [x + long * rng.range(0.55, 1), y + 2.1 * out1]], (v) => 0.0082 * Math.min(1, 0.35 + 4 * v) * (1 - v) ** 0.7, light + rng.range(-0.08, 0.14), rng.range(0.1, 0.6), 0);
+    }
+    const nod = rng.next() < 0.5 ? -1 : 1;
+    const [tx, ty] = at(1);
+    for (let q = 0; q < 26; q++) {
+      const up = q / 25;
+      const long = 0.085 * (1.05 - up) + 0.014;
+      const x = tx - 0.08 + 0.13 * up;
+      const away = (q % 2 ? 1 : -1) * rng.range(0.15, 0.6) * long + nod * 0.35 * long;
+      stroke(TWIG.reed, [[x, ty + nod * 0.03 * up * up], [x + 0.6 * long, ty + nod * 0.03 * up + 0.5 * away], [x + long * 0.7, ty + nod * 0.04 * up + 1.3 * away]], (v) => 0.0042 * (1 - 0.6 * v), 0.72 + rng.range(-0.15, 0.2), 0.8, 0.62);
+    }
+  }
+  // Bulrush: stiff blades from the root, and stems that carry a brown cob with a thin spike on top.
+  for (let k = 0; k < 21; k++) {
+    const t = ((k * 8) % 21) / 20;
+    const foot = 0.36 + 0.28 * t;
+    const tall = rng.range(0.6, 0.97) * (1 - 0.3 * Math.abs(t - 0.5));
+    const lean = (t - 0.5) * 0.62 + rng.range(-0.08, 0.08);
+    const light = 0.4 + 0.016 * k + rng.range(-0.05, 0.05);
+    if (k % 9 !== 4) {
+      stroke(TWIG.bulrush, [[0, foot], [tall * 0.55, foot + 0.15 * lean], [tall, foot + lean]], (v) => 0.0062 * Math.min(1, 1.6 * (1 - v)), light, rng.range(0.05, 0.45), 0);
+      continue;
+    }
+    const at = (q: number): [number, number] => [0.86 * q * (0.9 + 0.1 * t), foot + 0.45 * lean * q * q];
+    stroke(TWIG.bulrush, [at(0), [0.43, foot], at(0.99)], () => 0.0036, light + 0.08, 0.7, 0);
+    const [bottom, top] = [at(0.82), at(0.92)];
+    stroke(TWIG.bulrush, [bottom, [(bottom[0] + top[0]) / 2, (bottom[1] + top[1]) / 2], top], (v) => 0.0068 * Math.min(1, 0.55 + 4 * v, 0.55 + 4 * (1 - v)), 0.3, 1, 1);
+  }
 
   // A frond: narrow leaflets on both sides of a rib.
   for (let k = 0; k < 74; k++) {

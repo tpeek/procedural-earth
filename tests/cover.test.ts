@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from '../src/core/math';
+import { flowerShape } from '../src/render/cover/coverMaterial';
 import { drawnIn, grassy, kept, PlotList, Plots, STEPS, stony } from '../src/render/cover/plots';
 import type { TileData } from '../src/world/tileBuilder';
 
@@ -75,6 +76,20 @@ describe('ground cover', () => {
         expect(Math.hypot(x, 2, z)).toBeLessThan(until + 2 * w);
       }
     });
+  });
+
+  it('makes flowers of petals, a heart and a stem, and only a patch of colour for the distance', () => {
+    for (const simple of [false, true]) {
+      const { position, part, index } = flowerShape(simple);
+      expect(position.length).toBe(part.length * 3);
+      expect(index.length % 3).toBe(0);
+      // Every corner is used, and none that does not exist.
+      expect([...new Set(index)].sort((a, b) => a - b)).toEqual(part.map((_, k) => k));
+      // No triangle joins two parts.
+      for (let k = 0; k < index.length; k += 3) expect(new Set(index.slice(k, k + 3).map((i) => part[i])).size).toBe(1);
+      expect(new Set(part).size).toBe(simple ? 1 : 3);
+    }
+    expect(flowerShape(true).index.length).toBeLessThan(flowerShape(false).index.length / 5);
   });
 
   it('leaves out what is behind the eye', () => {
