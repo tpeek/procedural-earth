@@ -129,6 +129,13 @@ Some decisions worth knowing before changing things:
   map and two kinds of noise. The sheet seen from orbit, the volume seen from nearby and the shadows
   on the ground all ask it, so a cloud stays where it is on the way down. Between 170 and 90 km up
   the volume takes over from the sheet.
+- **The weather decides what kind of cloud.** One channel of the weather map runs from flat layers (over
+  cool sea and under closed cover in middle latitudes) past heaps to thunderheads (in muggy air near the
+  equator and along the squall lines of cyclones). `buildOf()` turns it into heights, and `climb()` says how
+  strong a cloud has to be to reach a height, and how fast that falls at most on the way of a ray. Rays
+  take long steps on that promise, so a new kind of cloud needs a promise that holds, or clouds get combed edges.
+- **High veils are slices.** While the camera is below 30 km, `decks.ts` takes samples between 10.0 and 11.4 km, and
+  trails hang from them. Between 30 and 60 km up the slices close to the single sheet seen from orbit.
 - **A quarter of the clouds per frame.** `volume.ts` follows rays at half resolution, and only one in
   four of those per frame. The rest comes from earlier frames, moved along with the camera and the
   wind. Anything that changes there has to be looked at in motion, not only in a still picture:
@@ -305,6 +312,7 @@ npm run check -- frames        # steady frame time at five heights
 npm run check -- shadows       # shadow maps against rays followed to the sun, through the terrain and past trees, and after long flights
 npm run check -- plants        # grass, flowers, stones, shrubs, reeds and fallen trunks where they belong, moving in the wind, without piling up memory
 npm run check -- clouds        # near clouds match far ones, stay behind trees, end softly at slopes, leave no trails, stay closed on the way down, part around a resting camera
+npm run check -- sky           # thunderheads over warm sea and flat layers over cool, high veils from every height, clouds in the shadow of mountains and by moonlight
 npm run check -- weather       # fog at dawn and not at noon, haze by climate, rain and snow under thick cloud only
 npm run check -- water         # waves break on open beaches only, rivers mirror the woods beside them, every version of the ground shader draws the same
 npm run check -- soak          # accelerated discovery; watches memory and clearance
@@ -466,6 +474,11 @@ With the governor on, as visitors have it, both versions ran at 59 to 60 frames 
 three views, and at 46 to 60 on a high-density screen. In Low Power Mode the first view takes 26 ms
 instead of 23.
 
+Kinds of cloud, veils with depth and mountain shadows on clouds (January 2027) add up to 1.1 ms to that in
+seven of eight views: among and above thunderheads, over flat layers and heaps, under and above veils, and in
+a rainy forest. From 14 km up over water it is 3.8 ms (20.2 to 23.8), because the version before drew no
+veils there by mistake (Chrome, High, 1280 × 800, in turns with that version, on battery).
+
 Weather makes a frame 1 to 3.5 ms longer in Low Power Mode. Whole frames, the version before it against
 this one, in turns (Chrome, High, 1280 × 800, on battery in Low Power Mode, other programs running):
 
@@ -509,10 +522,12 @@ coast at 49 instead of 54, at 90 % of the resolution.
 - **Shadows of trees** are the outlines of pictures from eight sides and four heights, so up close they
   do not match every branch. During a fast descent they follow new trees with a delay of up to a tenth
   of a second. They fade out with the trees, on High between about 1 and 2.5 km, where a pattern
-  darkens the floor of a forest instead. Neither trees nor mountains throw shadows on clouds or haze.
-- **Clouds** have depth below about 170 km. The high veils stay a thin sheet at every height. On the
-  way down between 170 and 120 km, soft edges turn firm and small gaps can close. All low clouds are
-  heaps of one kind, without thunderheads. In fast flight their edges are a little softer.
+  darkens the floor of a forest instead. Mountains shade clouds, but neither they nor trees shade haze, and
+  trees do not shade clouds.
+- **Clouds** have depth below about 170 km, and the high veils below 60 km. On the way down between 170 and
+  120 km, soft edges turn firm and small gaps can close. In fast flight their edges are a little softer.
+  Each cloud keeps its kind and size: heaps do not grow into thunderheads during the day. Where a flat
+  cloud meets a slope it ends in a sharp line, like a lake at its shore.
 - **Weather** is a matter of place and hour: rain falls below every thick cloud and nowhere else, without
   thunder, wind or a front passing. Fog lies only in valleys; there is none over the sea. Rain and fog in
   sight reach 170 km at most. Wet ground, puddles and fresh snow appear and vanish with the cloud above,

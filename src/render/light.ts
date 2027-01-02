@@ -37,7 +37,7 @@ float cloudShade(vec3 up, float altKm, float muS, float px) {
  *  where the sun's ray meets the low clouds and how strong they are there before single clouds are
  *  told apart, then how much those matter, by noise and by height, and what the high clouds and fog
  *  leave. */
-void cloudShadeBroad(vec3 up, float altKm, float muS, float px, out vec4 place, out vec3 rest) {
+void cloudShadeBroad(vec3 up, float altKm, float muS, float px, out vec4 place, out vec3 rest, out vec3 build) {
   float r = uRg + altKm;
   float low = deckAltitude(textureLod(uCloudMap, spinY(up, uCloudSpin.xy), 1.0));
   float blur = cloudBlur(px);
@@ -48,14 +48,17 @@ void cloudShadeBroad(vec3 up, float altKm, float muS, float px, out vec4 place, 
   vec4 map = textureLod(uCloudMap, q, 0.0);
   float cover = max(0.0, lowCover(map));
   rest.x = frayOf(cover, map.b);
+  build = buildOf(map);
   vec3 bend;
   place.w = cover + rest.x * cloudGroups(q, blur * 1.5, bend);
   place.xyz = q * (uRg + low) + bend;
 }
 /** And this one adds the outlines of single clouds. */
-float cloudShadeFine(vec4 place, vec3 rest, float px) {
+float cloudShadeFine(vec4 place, vec3 rest, vec3 build, float px) {
+  // Along the horizon, what corners of triangles hand over can lie far outside what any of them had.
+  build = clamp(build, vec3(0.0), vec3(1.0, 2.0, 1.0));
   float strength = place.w + rest.x * cloudHeaps(place.xyz, cloudBlur(px) * 1.5, 2);
-  return rest.z * mix(1.0, underLow(solidThickness(strength) * uCloudAmount), rest.y);
+  return rest.z * mix(1.0, underLow(solidThickness(strength, build) * uCloudAmount), rest.y);
 }
 /** Light from the sun and from the sky at altitude altKm, where the clouds let through this share of
  *  the sun. */
@@ -72,5 +75,4 @@ void daylight(float share, float altKm, float muS, out vec3 sun, out vec3 sky) {
   float dusk = (1.0 - smoothstep(-0.02, 0.16, muS)) * smoothstep(-0.24, -0.05, muS);
   sky += dusk * vec3(0.0058, 0.0047, 0.0052) * uSunE;
 }
-vec3 moonlight() { return vec3(0.62, 0.74, 1.0) * uSunE * 0.0042; }
 `;

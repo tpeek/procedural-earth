@@ -155,11 +155,15 @@ describe('the cover of low clouds as the page knows it', () => {
     const cover = (d: Vec3) => 0.5 + 0.2 * d[0] - 0.15 * d[1] + 0.1 * d[2];
     const faces = Array.from({ length: 6 }, (_, f) => {
       const texels = new Uint8Array(n * n * 4);
-      for (let i = 0; i < n * n; i++) texels[i * 4] = Math.round(255 * cover(toDir(f, (2 * ((i % n) + 0.5)) / n - 1, (2 * (Math.floor(i / n) + 0.5)) / n - 1)));
+      for (let i = 0; i < n * n; i++) texels[i * 4] = 255 - (texels[i * 4 + 2] = 255 - Math.round(255 * cover(toDir(f, (2 * ((i % n) + 0.5)) / n - 1, (2 * (Math.floor(i / n) + 0.5)) / n - 1))));
       return texels;
     });
     const map = new CoverMap(faces, n);
-    for (const d of everywhere(500)) expect(Math.abs(map.at(d).cover - cover(d))).toBeLessThan(0.02);
+    for (const d of everywhere(500)) {
+      const here = map.at(d);
+      expect(Math.abs(here.cover - cover(d))).toBeLessThan(0.02);
+      expect(Math.abs(here.kind - (1 - cover(d)))).toBeLessThan(0.02);
+    }
   });
 
   it('stays closed where it rains hard, however much is thinned', () => {

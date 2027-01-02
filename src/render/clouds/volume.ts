@@ -6,7 +6,7 @@ import { length, smoothstep, sub, type Vec3 } from '../../core/math';
 import { ATMOSPHERE_GLSL } from '../atmosphere';
 import type { Globals, ViewUniforms } from '../globals';
 import { retire } from '../retire';
-import { SHADOW_GLSL } from '../shadows';
+import { ALOFT_GLSL, SHADOW_GLSL } from '../shadows';
 import { FOG_GLSL } from '../weather/fog';
 import { CLOUD_GLSL, HIGHEST_KM, LOWEST_KM } from './shape';
 
@@ -16,6 +16,8 @@ export interface CloudSettings {
   /** Most steps along a ray, and steps from each of those toward the sun. */
   steps: number;
   light: number;
+  /** Slices through the high clouds, as long as the camera is near them. */
+  veil: number;
 }
 
 /** Most steps that any setting may ask for, through clouds and through fog and rain. */
@@ -80,10 +82,11 @@ void main() {
   float z = (uCamH - cloudBase(map)) / LAYER;
   float cover = lowCover(map);
   float inside = 0.0;
-  if (cover > 0.004 && z > -0.1 && z < 1.0) {
+  vec3 build = buildOf(map);
+  if (cover > 0.004 && z > -0.1 && z < roomOf(build)) {
     vec3 bend;
     float groups = cloudGroups(q, 0.1, bend);
-    inside = smoothstep(-0.12, 0.0, cover + frayOf(cover, map.b) * (groups + cloudHeaps(q * (uRg + uCamH) + bend, 0.1, 2)) - need(z));
+    inside = smoothstep(-0.12, 0.0, cover + frayOf(cover, map.b) * (groups + cloudHeaps(q * (uRg + uCamH) + bend, 0.1, 2)) - need(climb(z, build).x, z));
   }
   // Seen from outside, clouds keep their edges.
   vMist = mix(vec3(0.05, 0.4, 0.2), uSight, inside);
@@ -120,14 +123,13 @@ const SHAPE = ATMOSPHERE_GLSL + /* glsl */ `
 precision highp sampler3D;
 uniform sampler3D uNoise;
 ${CLOUD_GLSL}
-/** Strength needed for cloud at height z of the layer, 0..1. Toward the top it gets ever harder, so
- *  that the tallest clouds end in domes instead of a flat ceiling. */
-float climb(float z) { float z2 = z * z; return FOOT + RISE * (z + z2 * z2 * z); }
-/** The same with flat feet. */
-float need(float z) { return climb(z) + 0.5 * (1.0 - smoothstep(0.0, 0.05, z)); }
+/** Gives clouds flat feet. rise is what climb asks for at height z. */
+float need(float rise, float z) { return rise + 0.5 * (1.0 - smoothstep(0.0, 0.05, z)); }
+/** Nothing of the clouds reaches above this height of the layer. */
+float roomOf(vec3 build) { return max(1.0, mix(1.0, build.y, step(0.001, build.z))); }
 `;
 
-const MARCH = SHAPE + SHADOW_GLSL + FOG_GLSL + /* glsl */ `
+const MARCH = SHAPE + SHADOW_GLSL + ALOFT_GLSL + FOG_GLSL + /* glsl */ `
 uniform float uPixelAngle;
 uniform int uCoarse;
 uniform int uSteps;
@@ -155,7 +157,9 @@ vec2 crossings(float h, float r, float mu) {
   float q = -(b + (b < 0.0 ? -1.0 : 1.0) * sqrt(disc));
   return b < 0.0 ? vec2(c / q, q) : vec2(q, c / q);
 }
-float densityOf(float excess) { return SIGMA * smoothstep(0.0, 0.09, excess); }
+/** Share of ice at height z: the anvils of thunderheads are thin and have soft edges. */
+float iceOf(float z, vec3 build) { return build.z * smoothstep(0.62, 0.84, z / build.y); }
+float densityOf(float excess, float ice) { return SIGMA * mix(1.0, 0.2, ice) * smoothstep(0.0, mix(0.09, 0.32, ice), excess); }
 
 /** Fog in the valleys and whatever falls from the clouds, up to the ground. */
 void marchMist(vec3 v, float mu, float ground, float dither, float cone) {
@@ -176,7 +180,7 @@ void marchMist(vec3 v, float mu, float ground, float dither, float cone) {
   float h0 = max(0.0, altitudeAt(uCamH, mu, t));
   float muS = dot(normalize(uCamUp * r + v * t), uSunDir);
   vec3 sun = sunTransmittance(h0 + 0.2, muS) * uSunE;
-  vec3 sky = skyIrradiance(h0, muS) * uSunE;
+  vec3 sky = skyIrradiance(h0, muS) * uSunE + moonlight();
   float start = t, clear = 1.0, first = -1.0, sumT = 0.0, sumW = 0.0, near = 0.0;
   vec3 light = vec3(0.0);
   // Through a closed cover comes grey light, a little of it, from all sides.
@@ -248,7 +252,7 @@ void marchMist(vec3 v, float mu, float ground, float dither, float cone) {
   }
   if (sumW <= 0.004) return;
   float alpha = min(1.0, (1.0 - clear) / 0.98);
-  light = light * alpha / sumW + vec3(0.0016, 0.0021, 0.0032) * uSunE * 0.02 * alpha;
+  light *= alpha / sumW;
   // Mist right before the eye is everywhere, so it need not follow the camera's every move.
   float middle = max(0.08, sumT / sumW);
   vec3 L, T;
@@ -316,6 +320,8 @@ void marchClouds(vec3 v, float r, float mu, float ground, float dither, float co
   float last = 0.0, hit = -1.0;
   vec3 sun = vec3(0.0), sky = vec3(0.0);
   float fine = max(0.09, t * 0.008);
+  // With few steps to spend, search for clouds in longer strides, or those at the horizon go missing.
+  float stride = clamp(90.0 / float(uSteps), 1.0, 2.0);
   // A ray that starts in a cloud has to make up for this first stretch.
   float missed = dither * fine;
   t += missed;
@@ -335,18 +341,24 @@ void marchClouds(vec3 v, float r, float mu, float ground, float dither, float co
     // A ray that skims the clouds gets less careful as its steps run low. If it gave up on the way,
     // the rain below would show through.
     float hurry = fine * (1.0 + 4.0 * smoothstep(0.35, 0.9, float(i) / float(uSteps)));
+    // Yet it must not drop past a whole layer of thin cloud in one go.
+    float least = min(hurry * 2.0, 0.12 / max(0.02, rising)) * stride;
 
     vec4 map = textureLod(uCloudMap, q, log2(max(1.0, px / texel)));
     float foot = cloudBase(map);
     float z = (h - foot) / LAYER;
+    vec3 build = buildOf(map);
+    float room = roomOf(build);
+    vec2 climbs = climb(max(0.0, z), build);
     float cover = lowCover(map);
     float fray = frayOf(max(0.0, cover), map.b);
     // The most that noise could add here. Far from it, take long steps.
     float most = cover < 0.004 ? 0.0 : cover + 1.15 * fray;
     // How fast the need changes along the ray, per km. It is steepest where the ray is now or lower.
-    float slope = rising * RISE * (1.0 + 5.0 * z * z * z * z) / LAYER;
-    float gap = z < 0.0 ? (foot - h) / max(rising, 0.02) : z > 1.0 ? (z - 1.0) * LAYER / max(rising, 0.02) : (climb(z) - most) / (0.06 + slope);
+    float slope = rising * climbs.y / LAYER;
+    float gap = z < 0.0 ? (foot - h) / max(rising, 0.02) : z > room ? (z - room) * LAYER / max(rising, 0.02) : (climbs.x - most) / (0.06 + slope);
     if (gap > 0.0) {
+      // The weather changes from place to place, so there is a limit.
       last = clamp(gap * 0.9, hurry, max(1.6, t * 0.05));
       t += last;
       continue;
@@ -354,15 +366,16 @@ void marchClouds(vec3 v, float r, float mu, float ground, float dither, float co
     vec3 bend;
     float groups = cloudGroups(q, px, bend);
     // The same question again, now that only single clouds are left to add.
-    gap = (climb(z) - cover - fray * (groups + 0.7)) / (0.1 + slope);
+    gap = (climbs.x - cover - fray * (groups + 0.7)) / (0.1 + slope);
     if (gap > 0.0) {
-      last = clamp(gap, hurry * 2.0, max(1.6, t * 0.05));
+      last = clamp(gap * stride, least, max(1.6, t * 0.05));
       t += last;
       continue;
     }
-    float excess = cover + fray * (groups + cloudHeaps(at + bend, px, 4)) - need(z);
+    float needed = need(climbs.x, z);
+    float excess = cover + fray * (groups + cloudHeaps(at + bend, px, 4)) - needed;
     if (excess <= 0.0) {
-      last = t < hit ? fine : clamp(-excess / (0.3 + slope), hurry * 2.0, max(1.0, t * 0.04));
+      last = t < hit ? fine : clamp(-excess * stride / (0.3 + slope), least, max(1.0, t * 0.04));
       t += last;
       continue;
     }
@@ -378,7 +391,7 @@ void marchClouds(vec3 v, float r, float mu, float ground, float dither, float co
     if (first < 0.0) {
       first = t;
       sun = sunTransmittance(h, muS) * uSunE;
-      sky = skyIrradiance(h, muS) * uSunE;
+      sky = skyIrradiance(h, muS) * uSunE + moonlight();
     }
     // Cloud between here and the sun.
     float depth = 0.0, from = 0.0, stretch = 0.11;
@@ -387,29 +400,29 @@ void marchClouds(vec3 v, float r, float mu, float ground, float dither, float co
       float s = from + stretch * 0.6;
       vec3 there = at + bend + sunDir * s;
       float zs = (altitudeAt(h, muS, s) - foot) / LAYER;
-      if (zs > 1.0 || zs < 0.0) break;
-      float x = cover + fray * (groups + cloudHeaps(there, max(px, s * 0.12), k < 2 ? 2 : 1)) - need(zs);
-      depth += densityOf(x) * stretch;
+      if (zs > room || zs < 0.0) break;
+      float x = cover + fray * (groups + cloudHeaps(there, max(px, s * 0.12), k < 2 ? 2 : 1)) - need(climb(zs, build).x, zs);
+      depth += densityOf(x, iceOf(zs, build)) * stretch;
       from += stretch;
       stretch *= 2.3;
     }
+    vec3 lit = sun * sunShareAloft(v * t * 1000.0, px * 1000.0);
     // Light that is scattered many times gets deeper into a cloud than Beer's law allows.
     float beam = exp(-depth) * 0.32 * min(ahead, 9.0) + exp(-0.42 * depth) * 0.62 * broad + 0.16 * broad / (1.0 + 0.3 * depth);
-    float above = max(0.0, (excess + need(z) - FOOT) / RISE - z) * LAYER;
+    float above = max(0.0, topOf(excess + needed, build) - z) * LAYER;
     float roof = 1.0 / (1.0 + 1.8 * above);
     // Deep below a closed cover nothing is left of the sky's blue.
-    float closed = smoothstep(0.5, 0.85, cover) * (1.0 - z);
-    vec3 glow = mix(sky, vec3(dot(sky, vec3(0.25, 0.5, 0.25)) * 0.9 + dot(sun, vec3(0.3, 0.5, 0.2)) * max(0.0, muS) * 0.12) * vec3(0.98, 1.0, 1.03), closed);
-    vec3 S = sun * beam * 0.2 + glow / PI * (0.14 + 0.5 * roof);
+    float closed = smoothstep(0.5, 0.85, cover) * max(0.0, 1.0 - z);
+    vec3 glow = mix(sky, vec3(dot(sky, vec3(0.25, 0.5, 0.25)) * 0.9 + dot(lit, vec3(0.3, 0.5, 0.2)) * max(0.0, muS) * 0.12) * vec3(0.98, 1.0, 1.03), closed);
+    vec3 S = lit * beam * 0.2 + glow / PI * (0.14 + 0.5 * roof);
     // Sea and land send a little light back up to the feet.
-    S += (sun * max(0.0, muS) * 0.6 + sky) * 0.05 / PI * vec3(0.9, 1.0, 1.05) * (1.0 - z);
-    S += vec3(0.0016, 0.0021, 0.0032) * uSunE * 0.02;
+    S += (lit * max(0.0, muS) * 0.6 + sky) * 0.05 / PI * vec3(0.9, 1.0, 1.05) * max(0.0, 1.0 - z);
 
     float mist = smoothstep(vMist.x, vMist.y, t);
     float dense = mix(vMist.z, 1.0, mist * mist);
     // Thin mist needs no short steps. The last one ends at the ground.
     fine = min(fine * (3.0 - 2.0 * dense), end - t);
-    float through = exp(-densityOf(excess) * dense * (i == 0 ? fine + missed : fine));
+    float through = exp(-densityOf(excess, iceOf(z, build)) * dense * (i == 0 ? fine + missed : fine));
     float w = clear * (1.0 - through);
     light += w * S;
     sumT += w * t;

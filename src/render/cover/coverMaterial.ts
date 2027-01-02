@@ -15,7 +15,6 @@ const SHARED = ATMOSPHERE_GLSL + /* glsl */ `
 precision highp sampler3D;
 uniform sampler3D uNoise;
 uniform float uPixelAngle;
-vec3 moonlight() { return vec3(0.62, 0.74, 1.0) * uSunE * 0.0042; }
 `;
 
 const PLANT = SHARED + KEPT_GLSL + PROBE_GLSL + SHADOW_GLSL + TREE_SHADOW_GLSL + WIND_GLSL + /* glsl */ `

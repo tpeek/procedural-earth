@@ -230,10 +230,8 @@ export class Forest {
     const c = node.center;
     mesh.matrixWorld.makeTranslation(c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]);
     const u = this.materials.grove;
-    const altKm = Math.max(0, (node.data!.minHeight + node.data!.maxHeight) / 2000);
     mesh.onBeforeRender = () => {
       u.uUp.value.set(node.dir[0], node.dir[1], node.dir[2]);
-      u.uAltKm.value = altKm;
       u.uCount.value = total;
       u.uFar.value = far;
       u.uGrown.value = grove.grown;

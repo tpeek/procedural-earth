@@ -156,6 +156,8 @@ export const ATMOSPHERE_GLSL = MODEL + LOOKUP + MARCH + /* glsl */ `
 uniform sampler2D uIrradiance;
 uniform vec3 uSunDir;
 uniform float uSunE;
+/** By night, from all over the sky. */
+vec3 moonlight() { return vec3(0.62, 0.74, 1.0) * uSunE * 0.0042; }
 uniform vec3 uCamUp;
 uniform float uCamH;
 /** Irradiance of the whole sky on level ground, relative to the sun's. */

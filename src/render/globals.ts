@@ -59,6 +59,8 @@ export interface Globals {
   uShadeX: THREE.IUniform<THREE.Vector4[]>;
   uShadeY: THREE.IUniform<THREE.Vector4[]>;
   uShadeInfo: THREE.IUniform<THREE.Vector4[]>;
+  uShadeTop: THREE.IUniform<THREE.Texture | null>;
+  uShadeZ: THREE.IUniform<THREE.Vector4[]>;
   /** Shadows of trees; see `treeShadows.ts`. */
   uTreeShade: THREE.IUniform<THREE.Texture | null>;
   uTreeMaps: THREE.IUniform<number>;
@@ -128,6 +130,8 @@ export function createGlobals(radius: number): Globals {
     uShadeX: perMap(),
     uShadeY: perMap(),
     uShadeInfo: perMap(),
+    uShadeTop: { value: null },
+    uShadeZ: perMap(),
     uTreeShade: { value: null },
     uTreeMaps: { value: 0 },
     uTreeFinest: { value: 1 },

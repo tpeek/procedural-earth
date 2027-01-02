@@ -1,10 +1,11 @@
 /** Browser checks against a running dev or preview server.
- *  tsx scripts/check.ts frames | zoom | ui | controls | recover | shadows | plants | clouds | weather | water | touch | soak   (each takes about a minute)
+ *  tsx scripts/check.ts frames | zoom | ui | controls | recover | shadows | plants | clouds | sky | weather | water | touch | soak   (each takes about a minute)
  *  EARTH_BROWSER=firefox or webkit runs them in another engine; touch needs Chrome.
  *  EARTH_QUALITY=low, medium or ultra checks another quality than High.
  *  EARTH_URL points them at another server, such as a production preview. EARTH_DPR=2
  *  imitates a high-density screen, with the resolution governor on as users have it. */
 import type { Page } from 'playwright-core';
+import type { Globals } from '../src/render/globals';
 import { SHAPES } from '../src/render/trees/plantKinds';
 import { COVER } from '../src/world/undergrowth';
 import { goTo, idlePace, openBrowser, openPage, waitReady } from './browser';
@@ -982,7 +983,8 @@ if (mode === 'clouds') {
   const last = await memory();
   check('memory does not grow from visit to visit', last.textures <= first.textures * 1.15 && last.geometries <= first.geometries * 1.15, `${first.textures} then ${last.textures} textures, ${first.geometries} then ${last.geometries} shapes`);
 
-  // Where clouds meet a slope, their edge must not climb in steps as high as a block of rays.
+  // Where clouds meet a slope, their edge must not climb in steps as high as a block of rays. Ridges
+  // in front of clouds are sharp by right: they make about 300 jumps, and such steps about 850.
   const slope = await openPage(browser, 'aurora');
   await slope.addStyleTag({ content: '#ui { opacity: 0 }' });
   await goTo(slope, { seed: 'aurora', lat: 7.604, lon: -6.898, range: 12_000, heading: -27, tilt: 65, local: 9 }, 30_000);
@@ -997,7 +999,7 @@ if (mode === 'clouds') {
     for (let o = image.width * 4 + 1; o < data.length; o += 4) if (Math.abs(data[o] - data[o - image.width * 4]) > 40) n++;
     return n;
   }, picture);
-  check('clouds end softly at a slope, not in steps', jumps < 230, `${jumps} hard jumps`);
+  check('clouds end softly at a slope, not in steps', jumps < 550, `${jumps} hard jumps`);
 
   // Down through a closed cover as fast as on a tour. What the smoothed picture remembers must not
   // fall behind the camera, or the ground shows through. Each look is compared with one at rest.
@@ -1032,6 +1034,97 @@ if (mode === 'clouds') {
   });
   await slope.close();
   check('a closed cover of clouds stays closed on a fast way down', torn.length > 4 && Math.max(...torn) < 0.02, torn.map(percent).join(', '));
+}
+
+if (mode === 'sky') {
+  // Kinds of cloud by weather, high veils, and what mountains do to clouds. Each picture is taken twice:
+  // as it is, and without one of them.
+  type Part = 'low' | 'high' | 'shade';
+  const without = (part: Part, rows: [number, number]) => page.evaluate(([part, rows]) => {
+    const e = window.__earth!.engine;
+    const { clouds, shadows } = e.world!;
+    const gl = e.renderer.getContext();
+    const [W, H] = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+    const [from, to] = rows.map((r) => Math.floor(H * r));
+    e.renderer.setAnimationLoop(null);
+    const { paused } = e.clock;
+    e.clock.paused = true;
+    const shot = () => {
+      // Clouds are smoothed over many frames.
+      for (let i = 0; i < 50; i++) e.step(i < 49 ? 1 / 60 : 1e-4);
+      const px = new Uint8Array(W * (to - from) * 4);
+      gl.readPixels(0, from, W, to - from, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const whole = shot();
+    const update = clouds.update.bind(clouds);
+    const shade = shadows.update.bind(shadows);
+    const render = e.post.render.bind(e.post);
+    if (part === 'high') {
+      clouds.update = (...a) => {
+        update(...a);
+        clouds.high.visible = clouds.over.visible = false;
+      };
+    } else if (part === 'low') e.post.render = (renderer) => render(renderer, e.post.target);
+    else {
+      shadows.update = (...a) => {
+        shade(...a);
+        for (const v of (e as unknown as { globals: Globals }).globals.uShadeZ.value) v.w += 1e6;
+      };
+    }
+    const rest = shot();
+    clouds.update = update;
+    shadows.update = shade;
+    e.post.render = render;
+    e.clock.paused = paused;
+    e.renderer.setAnimationLoop((t) => (e as unknown as { tick(t: number): void }).tick(t));
+    let [brighter, darker, black] = [0, 0, 0];
+    for (let i = 0; i < whole.length; i += 4) {
+      const d = whole[i] + whole[i + 1] + whole[i + 2] - rest[i] - rest[i + 1] - rest[i + 2];
+      brighter += +(d > 30);
+      darker += +(d < -30);
+      black += +(whole[i] + whole[i + 1] + whole[i + 2] === 0);
+    }
+    const n = whole.length / 4;
+    return { brighter: brighter / n, darker: darker / n, black };
+  }, [part, rows] as const);
+  const percent = (v: number) => `${(100 * v).toFixed(1)} %`;
+  const see = (v: Omit<Parameters<typeof goTo>[1], 'seed'>) => goTo(page, { seed: 'meridian', ...v }, 60_000);
+
+  // The same look at the sky a little above the horizon, over warm and over cool sea.
+  await see({ lat: -7.5, lon: -48.7, range: 40_000, tilt: 87, heading: 278, local: 9 });
+  const towers = await without('low', [0.62, 0.74]);
+  check('thunderheads tower over warm sea', towers.brighter > 0.08, percent(towers.brighter));
+  await see({ lat: 22.5, lon: 24.6, range: 40_000, tilt: 87, heading: 20, local: 9 });
+  const [layers, above] = [await without('low', [0.3, 0.58]), await without('low', [0.62, 0.74])];
+  check('over cool sea clouds stay flat', layers.brighter > 0.01 && above.brighter < 0.005, `${percent(layers.brighter)} along the horizon, ${percent(above.brighter)} above it`);
+  await see({ lat: 1.5, lon: 151.6, range: 60_000, tilt: 78, heading: 60, local: 9 });
+  const { black } = await without('low', [0, 1]);
+  check('no pixel under them goes missing', black === 0, `${black} black`);
+
+  await see({ lat: -37.5, lon: -47.7, range: 20_000, tilt: 70, heading: 40, local: 1 });
+  const night = await without('low', [0.5, 1]);
+  check('by night clouds are paler than the desert below them', night.brighter > 0.03 && night.darker < 0.005, `${percent(night.brighter)} of the picture is brighter, ${percent(night.darker)} darker`);
+
+  const veils: string[] = [];
+  let least = 1;
+  for (const km of [11.6, 14, 20, 40]) {
+    await see({ lat: 43.56, lon: 2.84, range: (km * 1000) / Math.cos((40 * Math.PI) / 180), tilt: 40, heading: 90, local: 10 });
+    const v = await without('high', [0, 1]);
+    least = Math.min(least, v.brighter);
+    veils.push(`${percent(v.brighter)} from ${km} km`);
+  }
+  check('high veils show from every height above them, over water too', least > 0.5, veils.join(', '));
+  await see({ lat: 43.55, lon: 2.6, range: 9000, tilt: 97, heading: 60, local: 10 });
+  const veil = await without('high', [0.6, 1]);
+  check('and from below', veil.brighter > 0.15, percent(veil.brighter));
+
+  await see({ lat: 41, lon: -54.79, range: 35_000, tilt: 62, heading: 0, local: 6.8 });
+  const shaded = await without('shade', [0, 1]);
+  check('clouds behind a mountain lie in its shadow at sunrise', shaded.darker > 0.002 && shaded.brighter < 0.0005, `${percent(shaded.darker)} of the picture is darker, ${percent(shaded.brighter)} brighter`);
+  await see({ lat: 41, lon: -54.79, range: 35_000, tilt: 62, heading: 0, local: 12 });
+  const noon = await without('shade', [0, 1]);
+  check('and in none at noon', noon.darker < 0.0005, percent(noon.darker));
 }
 
 if (mode === 'plants') {

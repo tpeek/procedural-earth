@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { QUALITY } from '../src/app/quality';
 import { BILLOW_CELLS, BILLOW_SIZE, billowField } from '../src/render/clouds/billows';
-import { HIGHEST_KM, HIGH_DECK_KM, LAYER_KM, LOWEST_KM } from '../src/render/clouds/shape';
+import { HIGHEST_KM, HIGH_DECK_KM, LAYER_KM, LOWEST_KM, VEIL_BELOW_KM } from '../src/render/clouds/shape';
 
 const N = BILLOW_SIZE;
 const field = billowField();
@@ -51,7 +51,7 @@ describe('the noise that heaps up clouds', () => {
 describe('the cloud layer', () => {
   it('stays below the high clouds', () => {
     expect(LOWEST_KM + LAYER_KM).toBeLessThan(HIGHEST_KM);
-    expect(HIGHEST_KM).toBeLessThan(HIGH_DECK_KM);
+    expect(HIGHEST_KM).toBeLessThanOrEqual(HIGH_DECK_KM - VEIL_BELOW_KM);
   });
 
   it('gets finer from one quality to the next', () => {
@@ -60,6 +60,7 @@ describe('the cloud layer', () => {
       expect(steps[i].steps).toBeGreaterThan(steps[i - 1].steps);
       expect(steps[i].coarse).toBeLessThanOrEqual(steps[i - 1].coarse);
       expect(steps[i].light).toBeGreaterThanOrEqual(steps[i - 1].light);
+      expect(steps[i].veil).toBeGreaterThan(steps[i - 1].veil);
     }
   });
 });
